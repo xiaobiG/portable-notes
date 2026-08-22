@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.hermes/
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+portable-notes.original.html
