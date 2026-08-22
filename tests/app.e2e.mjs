@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
@@ -137,7 +138,7 @@ test('直接打开 HTML 仍可进入基础编辑模式', async () => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    const fileUrl = pathToFileURL('C:/Users/box/Downloads/便携式笔记工具/portable-notes.html').href;
+    const fileUrl = pathToFileURL(path.resolve('portable-notes.html')).href;
     await page.goto(fileUrl, { waitUntil: 'load' });
     await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'MD');
     assert.match(await page.locator('#dbInfo').textContent(), /NO PWA/);
