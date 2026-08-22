@@ -16,6 +16,25 @@ test('非法格式回退为 md', () => {
 test('新建笔记默认采用 md', () => {
   const note = createEmptyNote({ id: 'n1', now: 123, title: 'New' });
   assert.equal(note.format, 'md');
+  assert.equal(note.collectionId, null);
   assert.equal(note.createdAt, 123);
   assert.equal(note.updatedAt, 123);
+});
+
+test('可以显式新建 txt 笔记并归入集合', () => {
+  const note = createEmptyNote({
+    id: 'n2',
+    now: 456,
+    title: 'Plain text',
+    format: 'txt',
+    collectionId: 'collection-1'
+  });
+  assert.equal(note.format, 'txt');
+  assert.equal(note.collectionId, 'collection-1');
+});
+
+test('非法格式和非法集合 ID 回退到安全默认值', () => {
+  const note = createEmptyNote({ format: 'html', collectionId: 42 });
+  assert.equal(note.format, 'md');
+  assert.equal(note.collectionId, null);
 });

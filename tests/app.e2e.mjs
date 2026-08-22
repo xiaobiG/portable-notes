@@ -49,6 +49,309 @@ test('默认 MD 可安全预览 Markdown 和 KaTeX', async () => {
   });
 });
 
+test('新建按钮默认创建 Markdown 且菜单可以创建 TXT', async () => {
+  await withPage(async ({ page }) => {
+    await page.waitForSelector('#formatBadge');
+    await page.locator('#newBtn').click();
+    assert.equal(await page.locator('#formatBadge').textContent(), 'MD');
+
+    await page.locator('#newMenuBtn').click();
+    await page.locator('#newTxtBtn').click();
+    await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'TXT');
+    assert.equal(await page.locator('#formatBadge').textContent(), 'TXT');
+    assert.equal(await page.locator('#previewModeBtn').isDisabled(), true);
+    assert.match(await page.locator('#editorText').getAttribute('placeholder'), /plain text/i);
+  });
+});
+
+test('集合支持创建、展开、重命名、移动笔记和无损删除', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Work');
+    await page.locator('#saveCollectionBtn').click();
+
+    const work = page.locator('.collection-row', { hasText: 'Work' });
+    await work.waitFor();
+    assert.equal(await work.locator('.collection-count').textContent(), '0');
+
+    await page.locator('#newBtn').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
+      .find(row => row.textContent.includes('Work'))?.querySelector('.collection-count')?.textContent === '1');
+    assert.equal(await work.locator('.note-item').count(), 1);
+
+    await work.locator('.collection-rename').click();
+    await page.locator('#collectionNameInput').fill('Projects');
+    await page.locator('#saveCollectionBtn').click();
+    await page.locator('.collection-row', { hasText: 'Projects' }).waitFor();
+
+    await page.locator('#moveCollectionSelect').selectOption('');
+    await page.waitForFunction(() => document.querySelector('.uncategorized-row .collection-count')?.textContent === '2');
+
+    await page.locator('#moveCollectionSelect').selectOption({ label: 'Projects' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
+      .find(row => row.textContent.includes('Projects'))?.querySelector('.collection-count')?.textContent === '1');
+
+    const projects = page.locator('.collection-row', { hasText: 'Projects' });
+    await projects.locator('.collection-delete').click();
+    await page.locator('#confirmCollectionDeleteBtn').click();
+    await projects.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 2);
+
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await page.locator('.collection-row', { hasText: 'Projects' }).count(), 0);
+    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 2);
+  });
+});
+
+test('选择集合内笔记后新建会沿用该集合', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Context');
+    await page.locator('#saveCollectionBtn').click();
+    await page.locator('#newBtn').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
+      .find(row => row.textContent.includes('Context'))?.querySelector('.collection-count')?.textContent === '1');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    const collection = page.locator('.collection-row', { hasText: 'Context' });
+    await collection.locator('.note-item').click();
+    await page.locator('#newBtn').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
+      .find(row => row.textContent.includes('Context'))?.querySelector('.collection-count')?.textContent === '2');
+  });
+});
+
+test('删除集合会处理当前标签尚未加载的并发笔记', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Concurrent');
+    await page.locator('#saveCollectionBtn').click();
+    const collection = page.locator('.collection-row', { hasText: 'Concurrent' });
+    const collectionId = await collection.getAttribute('data-collection-id');
+
+    await page.evaluate(async id => {
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('portable-notes-db');
+        request.onsuccess = () => {
+          const database = request.result;
+          const tx = database.transaction('notes', 'readwrite');
+          tx.objectStore('notes').put({
+            id: 'concurrent-note', title: 'Concurrent note', content: 'safe', format: 'md',
+            collectionId: id, pinned: false, images: [], createdAt: Date.now(), updatedAt: Date.now()
+          });
+          tx.oncomplete = () => { database.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    }, collectionId);
+
+    await collection.locator('.collection-delete').click();
+    await page.locator('#confirmCollectionDeleteBtn').click();
+    const storedCollectionId = await page.evaluate(async () => new Promise((resolve, reject) => {
+      const request = indexedDB.open('portable-notes-db');
+      request.onsuccess = () => {
+        const database = request.result;
+        const tx = database.transaction('notes', 'readonly');
+        const get = tx.objectStore('notes').get('concurrent-note');
+        get.onsuccess = () => { database.close(); resolve(get.result?.collectionId ?? null); };
+        get.onerror = () => reject(get.error);
+      };
+      request.onerror = () => reject(request.error);
+    }));
+    assert.equal(storedCollectionId, null);
+  });
+});
+
+test('备份中的保留集合 ID 会安全重映射', async () => {
+  await withPage(async ({ page }) => {
+    const now = Date.now();
+    const payload = JSON.stringify({
+      version: 4,
+      collections: [{ id: 'all', name: 'Hidden', createdAt: now, updatedAt: now }],
+      notes: [{
+        id: 'reserved-note', title: 'Reserved note', content: 'safe', format: 'md', collectionId: 'all',
+        pinned: false, images: [], createdAt: now, updatedAt: now
+      }]
+    });
+    await page.locator('#importInput').setInputFiles({
+      name: 'reserved.json', mimeType: 'application/json', buffer: Buffer.from(payload)
+    });
+    await page.locator('#confirmImportBtn').click();
+    const collection = page.locator('.collection-row', { hasText: 'Hidden' });
+    await collection.waitFor();
+    assert.notEqual(await collection.getAttribute('data-collection-id'), 'all');
+    assert.equal(await collection.locator('.note-item', { hasText: 'Reserved note' }).count(), 1);
+  });
+});
+
+test('移动笔记写入失败时回滚内存和选择器', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Failure target');
+    await page.locator('#saveCollectionBtn').click();
+    await page.locator('.uncategorized-row .note-item').click();
+
+    await page.evaluate(() => {
+      const originalPut = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        IDBObjectStore.prototype.put = originalPut;
+        throw new DOMException('simulated quota failure', 'QuotaExceededError');
+      };
+    });
+    await page.locator('#moveCollectionSelect').selectOption({ label: 'Failure target' });
+    await page.waitForFunction(() => document.querySelector('#toast')?.textContent === '移动失败');
+    assert.equal(await page.locator('#moveCollectionSelect').inputValue(), '');
+    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 1);
+  });
+});
+
+test('IndexedDB v1 升级到 v2 后旧笔记无损进入未分类', async () => {
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  try {
+    await page.goto('http://127.0.0.1:8765/assets/vendor/marked.js');
+    await page.evaluate(async () => {
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('portable-notes-db', 1);
+        request.onupgradeneeded = () => {
+          const store = request.result.createObjectStore('notes', { keyPath: 'id' });
+          store.createIndex('updatedAt', 'updatedAt');
+          store.createIndex('pinned', 'pinned');
+        };
+        request.onsuccess = () => {
+          const database = request.result;
+          const tx = database.transaction('notes', 'readwrite');
+          tx.objectStore('notes').put({
+            id: 'legacy-v1', title: 'Legacy V1', content: 'preserved', format: 'md',
+            pinned: false, images: [], createdAt: 100, updatedAt: 100
+          });
+          tx.oncomplete = () => { database.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    });
+
+    await page.goto(URL, { waitUntil: 'networkidle' });
+    const legacy = page.locator('.uncategorized-row .note-item', { hasText: 'Legacy V1' });
+    await legacy.waitFor();
+    await legacy.click();
+    assert.equal(await page.locator('#editorText').inputValue(), 'preserved');
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('v4 备份包含集合且笔记保留集合引用', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Archive');
+    await page.locator('#saveCollectionBtn').click();
+    await page.locator('#newBtn').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
+      .find(row => row.textContent.includes('Archive'))?.querySelector('.collection-count')?.textContent === '1');
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#exportBtn').click();
+    const download = await downloadPromise;
+    const payload = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
+    assert.equal(payload.version, 4);
+    assert.equal(payload.collections.length, 1);
+    assert.equal(payload.collections[0].name, 'Archive');
+    assert.equal(payload.notes.some(note => note.collectionId === payload.collections[0].id), true);
+  });
+});
+
+test('v4 备份导入后恢复集合和笔记归属', async () => {
+  await withPage(async ({ page }) => {
+    const now = Date.now();
+    const payload = JSON.stringify({
+      app: 'Portable Notes',
+      version: 4,
+      collections: [{ id: 'imported-c1', name: 'Imported Collection', createdAt: now, updatedAt: now }],
+      notes: [{
+        id: 'imported-n1', title: 'Imported Note', content: 'restored', format: 'md',
+        collectionId: 'imported-c1', pinned: false, images: [], createdAt: now, updatedAt: now
+      }]
+    });
+    await page.locator('#importInput').setInputFiles({
+      name: 'v4-backup.json', mimeType: 'application/json', buffer: Buffer.from(payload)
+    });
+    await page.locator('#confirmImportBtn').click();
+    const collection = page.locator('.collection-row', { hasText: 'Imported Collection' });
+    await collection.waitFor();
+    assert.equal(await collection.locator('.note-item', { hasText: 'Imported Note' }).count(), 1);
+
+    await page.reload({ waitUntil: 'networkidle' });
+    const restored = page.locator('.collection-row', { hasText: 'Imported Collection' });
+    assert.equal(await restored.locator('.note-item', { hasText: 'Imported Note' }).count(), 1);
+  });
+});
+
+test('v3 备份仍可导入并归入未分类', async () => {
+  await withPage(async ({ page }) => {
+    const now = Date.now();
+    const payload = JSON.stringify({
+      version: 3,
+      notes: [{
+        id: 'legacy-v3', title: 'Legacy V3', content: 'compatible', format: 'md',
+        pinned: false, images: [], createdAt: now, updatedAt: now
+      }]
+    });
+    await page.locator('#importInput').setInputFiles({
+      name: 'v3-backup.json', mimeType: 'application/json', buffer: Buffer.from(payload)
+    });
+    await page.locator('#confirmImportBtn').click();
+    const legacy = page.locator('.uncategorized-row .note-item', { hasText: 'Legacy V3' });
+    await legacy.waitFor();
+    assert.equal(await legacy.count(), 1);
+  });
+});
+
+test('备份记录数超限时拒绝导入', async () => {
+  await withPage(async ({ page }) => {
+    const payload = JSON.stringify({
+      version: 4,
+      notes: Array.from({ length: 10001 }, (_, index) => ({ id: `n-${index}` }))
+    });
+    await page.locator('#importInput').setInputFiles({
+      name: 'oversized-count.json', mimeType: 'application/json', buffer: Buffer.from(payload)
+    });
+    await page.waitForFunction(() => document.querySelector('#toast')?.textContent === '备份文件格式无效');
+    assert.equal(await page.locator('#importModal').getAttribute('class'), 'modal');
+  });
+});
+
+test('导入同名集合时合并到本地集合', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#addCollectionBtn').click();
+    await page.locator('#collectionNameInput').fill('Same Name');
+    await page.locator('#saveCollectionBtn').click();
+    const now = Date.now();
+    const payload = JSON.stringify({
+      version: 4,
+      collections: [{ id: 'other-id', name: 'same name', createdAt: now, updatedAt: now }],
+      notes: [{
+        id: 'same-name-note', title: 'Merged note', content: '', format: 'md', collectionId: 'other-id',
+        pinned: false, images: [], createdAt: now, updatedAt: now
+      }]
+    });
+    await page.locator('#importInput').setInputFiles({
+      name: 'same-name.json', mimeType: 'application/json', buffer: Buffer.from(payload)
+    });
+    await page.locator('#confirmImportBtn').click();
+    await page.locator('.note-item', { hasText: 'Merged note' }).waitFor();
+    const matching = page.locator('.collection-row').filter({ hasText: /Same Name/i });
+    assert.equal(await matching.count(), 1);
+    assert.equal(await matching.locator('.note-item', { hasText: 'Merged note' }).count(), 1);
+  });
+});
+
 test('TXT 文件导入后禁用预览并可下载原文', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#textFileInput').setInputFiles('tests/fixture.txt');
@@ -155,6 +458,9 @@ test('移动端工具栏保留可用的标题输入宽度', async () => {
     await page.goto(URL, { waitUntil: 'networkidle' });
     const width = await page.locator('#titleInput').evaluate(element => element.getBoundingClientRect().width);
     assert.ok(width >= 120, `标题输入框宽度仅 ${width}px`);
+    const collectionGridArea = await page.locator('#moveCollectionSelect').evaluate(element => getComputedStyle(element).gridArea);
+    assert.equal(collectionGridArea, 'collection');
+    assert.equal(await page.locator('#moveCollectionSelect').isVisible(), true);
     assert.equal(await page.locator('#openTextBtn').isVisible(), true);
     assert.equal(await page.locator('#previewModeBtn').isVisible(), true);
   } finally {

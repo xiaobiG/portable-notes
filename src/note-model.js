@@ -7,6 +7,7 @@ export function normalizeNote(input = {}) {
     title: typeof input.title === 'string' ? input.title : '',
     content: typeof input.content === 'string' ? input.content : '',
     format: VALID_FORMATS.has(input.format) ? input.format : 'md',
+    collectionId: typeof input.collectionId === 'string' && input.collectionId ? input.collectionId : null,
     pinned: Boolean(input.pinned),
     images: Array.isArray(input.images) ? input.images : [],
     createdAt: Number(input.createdAt) || now,
@@ -14,12 +15,13 @@ export function normalizeNote(input = {}) {
   };
 }
 
-export function createEmptyNote({ id, now = Date.now(), title = '' } = {}) {
+export function createEmptyNote({ id, now = Date.now(), title = '', format = 'md', collectionId = null } = {}) {
   return normalizeNote({
     id,
     title,
     content: '',
-    format: 'md',
+    format,
+    collectionId,
     pinned: false,
     images: [],
     createdAt: now,

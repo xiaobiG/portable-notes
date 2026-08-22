@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 
@@ -15,12 +16,22 @@ const CHROME = [
 
 if (!CHROME) throw new Error('找不到 Chrome/Chromium；可通过 CHROME_PATH 指定浏览器路径');
 
-const URL = 'http://127.0.0.1:4173/dist/';
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+}
 
-async function waitForServer() {
+async function waitForServer(url) {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     try {
-      const response = await fetch(URL);
+      const response = await fetch(url);
       await response.arrayBuffer();
       if (response.ok) return;
     } catch {}
@@ -30,18 +41,20 @@ async function waitForServer() {
 }
 
 test('GitHub Pages 子路径产物可安装并离线重载', async () => {
-  const server = spawn('python', ['-m', 'http.server', '4173', '--bind', '127.0.0.1'], {
+  const port = await getFreePort();
+  const url = `http://127.0.0.1:${port}/dist/`;
+  const server = spawn('python', ['-m', 'http.server', String(port), '--bind', '127.0.0.1'], {
     cwd: process.cwd(),
     stdio: 'ignore',
     windowsHide: true
   });
   let browser;
   try {
-    await waitForServer();
+    await waitForServer(url);
     browser = await chromium.launch({ executablePath: CHROME, headless: true });
     const context = await browser.newContext();
     const page = await context.newPage();
-    await page.goto(URL, { waitUntil: 'networkidle' });
+    await page.goto(url, { waitUntil: 'networkidle' });
     assert.equal(await page.title(), 'Portable Notes');
     assert.match(await page.locator('link[rel="manifest"]').getAttribute('href'), /manifest\.webmanifest/);
     const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);

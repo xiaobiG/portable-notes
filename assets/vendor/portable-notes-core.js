@@ -10,6 +10,7 @@ function normalizeNote(input = {}) {
     title: typeof input.title === 'string' ? input.title : '',
     content: typeof input.content === 'string' ? input.content : '',
     format: VALID_FORMATS.has(input.format) ? input.format : 'md',
+    collectionId: typeof input.collectionId === 'string' && input.collectionId ? input.collectionId : null,
     pinned: Boolean(input.pinned),
     images: Array.isArray(input.images) ? input.images : [],
     createdAt: Number(input.createdAt) || now,
@@ -17,12 +18,13 @@ function normalizeNote(input = {}) {
   };
 }
 
-function createEmptyNote({ id, now = Date.now(), title = '' } = {}) {
+function createEmptyNote({ id, now = Date.now(), title = '', format = 'md', collectionId = null } = {}) {
   return normalizeNote({
     id,
     title,
     content: '',
-    format: 'md',
+    format,
+    collectionId,
     pinned: false,
     images: [],
     createdAt: now,
@@ -32,6 +34,49 @@ function createEmptyNote({ id, now = Date.now(), title = '' } = {}) {
 
 function isSupportedFormat(format) {
   return VALID_FORMATS.has(format);
+}
+
+
+function normalizeCollectionName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+function normalizeCollection(input = {}) {
+  const now = Date.now();
+  const createdAt = Number(input.createdAt) || now;
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id : '',
+    name: normalizeCollectionName(input.name),
+    createdAt,
+    updatedAt: Number(input.updatedAt) || createdAt
+  };
+}
+
+function isCollectionNameAvailable(collections, name, excludeId = null) {
+  const normalized = normalizeCollectionName(name).toLocaleLowerCase();
+  if (!normalized) return false;
+  return !collections.some(collection => (
+    collection.id !== excludeId
+    && normalizeCollectionName(collection.name).toLocaleLowerCase() === normalized
+  ));
+}
+
+function sortCollections(collections) {
+  return [...collections].sort((a, b) => a.name.localeCompare(b.name, undefined, {
+    numeric: true,
+    sensitivity: 'base'
+  }));
+}
+
+function resolveCollectionId(collectionId, collections) {
+  if (typeof collectionId !== 'string' || !collectionId) return null;
+  return collections.some(collection => collection.id === collectionId) ? collectionId : null;
+}
+
+function isSafeCollectionId(id) {
+  return typeof id === 'string'
+    && id !== 'all'
+    && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id);
 }
 
 
@@ -156,5 +201,5 @@ function escapeHtml(value) {
   })[character]);
 }
 
-window.PortableNotesCore = { normalizeNote, createEmptyNote, parseTextFile, getExportName, downloadText, renderMarkdown };
+window.PortableNotesCore = { normalizeNote, createEmptyNote, normalizeCollection, normalizeCollectionName, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, renderMarkdown };
 })();
