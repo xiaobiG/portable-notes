@@ -451,6 +451,36 @@ test('直接打开 HTML 仍可进入基础编辑模式', async () => {
   }
 });
 
+test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () => {
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const page = await browser.newPage();
+  try {
+    await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
+      const requestUrl = new globalThis.URL(route.request().url());
+      if (requestUrl.searchParams.get('v') === '4') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        contentType: 'application/javascript',
+        body: `window.PortableNotesCore = {
+          normalizeNote: value => value,
+          createEmptyNote: value => value,
+          parseTextFile: async () => ({}),
+          getExportName: () => 'note.md',
+          downloadText: () => {},
+          renderMarkdown: value => value
+        };`
+      });
+    });
+    await page.goto(URL, { waitUntil: 'networkidle' });
+    assert.equal(await page.locator('#addCollectionBtn').isVisible(), true);
+    assert.equal(await page.getByText('IndexedDB 初始化失败').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('移动端工具栏保留可用的标题输入宽度', async () => {
   const browser = await chromium.launch({ executablePath: CHROME, headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });

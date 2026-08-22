@@ -20,6 +20,7 @@ test('Pages 产物包含顶层入口和 PWA 文件', async () => {
   }
   const index = await fs.readFile(path.join(DIST, 'index.html'), 'utf8');
   assert.match(index, /<title>Portable Notes<\/title>/);
+  assert.match(index, /portable-notes-core\.js\?v=4/);
 });
 
 test('Pages 产物不包含开发和本地服务文件', async () => {
@@ -35,7 +36,7 @@ test('Service Worker 预缓存资源在 Pages 产物中全部存在', async () =
   assert.ok(resources.length > 20, '预缓存资源数量异常');
   const missing = [];
   for (const resource of resources) {
-    const target = resource === '' ? 'index.html' : resource;
+    const target = resource === '' ? 'index.html' : resource.split(/[?#]/)[0];
     if (!await exists(target)) missing.push(target);
   }
   assert.deepEqual(missing, []);
