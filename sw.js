@@ -1,4 +1,4 @@
-const CACHE_NAME = 'portable-notes-v12';
+const CACHE_NAME = 'portable-notes-v13';
 const APP_SHELL = [
   './',
   './portable-notes.html',

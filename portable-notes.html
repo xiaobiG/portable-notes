@@ -700,6 +700,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
         </button>
 
+        <button class="icon-btn" id="randomNoteBtn" title="随机漫游一篇笔记 F2" aria-label="随机漫游一篇笔记">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><circle cx="12" cy="12" r="8"/><path d="m15.5 8.5-2 5-5 2 2-5z"/><circle cx="12" cy="12" r="1"/></svg>
+        </button>
+
         <button class="icon-btn" id="pinBtn" title="置顶/取消置顶" aria-label="置顶">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="m14 4 6 6-3 1-4 4-1 5-2-2-2-2-4-4 5-1 4-4z"/><path d="m9 15-5 5"/></svg>
         </button>
@@ -858,6 +862,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     openTextBtn: $('#openTextBtn'),
     saveFileBtn: $('#saveFileBtn'),
     copyTextBtn: $('#copyTextBtn'),
+    randomNoteBtn: $('#randomNoteBtn'),
     installBtn: $('#installBtn'),
     textFileInput: $('#textFileInput'),
     editorMain: $('#editorMain'),
@@ -1374,6 +1379,17 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     renderList();
     renderEditor();
     setSaveState('READY');
+  }
+
+  async function roamRandomNote() {
+    const candidates = notes.filter(note => note.id !== activeId);
+    if (!candidates.length) {
+      toast('ONLY ONE NOTE');
+      return;
+    }
+    const target = candidates[Math.floor(Math.random() * candidates.length)];
+    await selectNote(target.id);
+    toast('RANDOM NOTE');
   }
 
   async function togglePin() {
@@ -1895,6 +1911,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     });
     el.saveFileBtn.addEventListener('click', exportCurrentFile);
     el.copyTextBtn.addEventListener('click', copyCurrentText);
+    el.randomNoteBtn.addEventListener('click', roamRandomNote);
     el.installBtn.addEventListener('click', async () => {
       if (!deferredInstallPrompt) return;
       await deferredInstallPrompt.prompt();
@@ -2043,6 +2060,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         e.preventDefault();
         await persistActive({ immediate: true });
         toast('SAVED');
+      }
+
+      if (e.key === 'F2') {
+        e.preventDefault();
+        await roamRandomNote();
       }
 
       if (e.key === 'Escape') {

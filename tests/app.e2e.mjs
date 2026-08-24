@@ -603,6 +603,37 @@ test('复制按钮复制当前笔记的完整原始文本', async () => {
   });
 });
 
+test('工具栏随机漫游按钮会选择另一篇笔记', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#titleInput').fill('ALPHA');
+    await page.locator('#newBtn').click();
+    await page.locator('#titleInput').fill('BETA');
+    await page.locator('#newBtn').click();
+    await page.locator('#titleInput').fill('GAMMA');
+    await page.evaluate(() => { Math.random = () => 0; });
+
+    assert.equal(await page.locator('#randomNoteBtn').count(), 1);
+    await page.getByRole('button', { name: '随机漫游一篇笔记' }).click();
+    await page.waitForFunction(() => document.querySelector('#titleInput').value !== 'GAMMA');
+    assert.notEqual(await page.locator('#titleInput').inputValue(), 'GAMMA');
+  });
+});
+
+test('F2 会随机漫游且不会原地选择当前笔记', async () => {
+  await withPage(async ({ page }) => {
+    await page.locator('#titleInput').fill('ALPHA');
+    await page.locator('#newBtn').click();
+    await page.locator('#titleInput').fill('BETA');
+    await page.locator('#newBtn').click();
+    await page.locator('#titleInput').fill('GAMMA');
+    await page.evaluate(() => { Math.random = () => 0.999; });
+
+    await page.keyboard.press('F2');
+    await page.waitForFunction(() => document.querySelector('#titleInput').value !== 'GAMMA');
+    assert.notEqual(await page.locator('#titleInput').inputValue(), 'GAMMA');
+  });
+});
+
 test('Service Worker 控制页面并支持离线重载', async () => {
   await withPage(async ({ page, context }) => {
     await page.evaluate(() => navigator.serviceWorker.ready);
