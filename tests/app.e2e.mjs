@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core';
 const CHROME = [
   process.env.CHROME_PATH,
   chromium.executablePath(),
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/google-chrome',
@@ -496,6 +497,110 @@ test('移动端工具栏保留可用的标题输入宽度', async () => {
   } finally {
     await browser.close();
   }
+});
+
+test('长内容只滚动编辑区且首尾均可完整访问', async () => {
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(URL, { waitUntil: 'networkidle' });
+    const content = Array.from({ length: 300 }, (_, index) => `LINE ${index + 1}`).join('\n');
+    await page.locator('#editorText').fill(content);
+    const result = await page.locator('#editorText').evaluate(element => {
+      element.scrollTop = element.scrollHeight;
+      const bottom = element.scrollTop + element.clientHeight;
+      const max = element.scrollHeight;
+      element.scrollTop = 0;
+      const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
+      const app = document.querySelector('.app');
+      const editorMain = document.querySelector('#editorMain');
+      return {
+        reachesBottom: Math.abs(bottom - max) <= 1,
+        rootScrollTop: document.scrollingElement.scrollTop,
+        toolbarTop: toolbar.top,
+        toolbarVisible: toolbar.bottom > 0,
+        appPosition: getComputedStyle(app).position,
+        appBottom: app.getBoundingClientRect().bottom,
+        viewportHeight: window.innerHeight,
+        editorOverflow: getComputedStyle(editorMain).overflow
+      };
+    });
+    assert.equal(result.reachesBottom, true);
+    assert.equal(result.rootScrollTop, 0);
+    assert.equal(result.toolbarTop, 0);
+    assert.equal(result.toolbarVisible, true);
+    assert.equal(result.appPosition, 'fixed');
+    assert.equal(result.appBottom, result.viewportHeight);
+    assert.equal(result.editorOverflow, 'hidden');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('左侧目录拥有独立滚动区域', async () => {
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const page = await browser.newPage({ viewport: { width: 900, height: 500 } });
+  try {
+    await page.goto(URL, { waitUntil: 'networkidle' });
+    const result = await page.locator('#noteList').evaluate(element => {
+      const filler = document.createElement('div');
+      filler.style.height = '2000px';
+      element.append(filler);
+      element.scrollTop = element.scrollHeight;
+      return {
+        scrollable: element.scrollHeight > element.clientHeight,
+        reachedBottom: element.scrollTop > 0,
+        overflowY: getComputedStyle(element).overflowY,
+        overscrollBehavior: getComputedStyle(element).overscrollBehaviorY,
+        rootScrollTop: document.scrollingElement.scrollTop
+      };
+    });
+    assert.equal(result.scrollable, true);
+    assert.equal(result.reachedBottom, true);
+    assert.equal(result.overflowY, 'auto');
+    assert.equal(result.overscrollBehavior, 'contain');
+    assert.equal(result.rootScrollTop, 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('拖放遮罩会在离开、取消和窗口失焦时复位', async () => {
+  await withPage(async ({ page }) => {
+    const state = await page.locator('#dropZone').evaluate(element => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['image'], 'test.png', { type: 'image/png' }));
+      element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
+      for (let index = 0; index < 5; index++) {
+        element.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer: transfer }));
+      }
+      element.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: transfer }));
+      const afterLeave = element.classList.contains('dragging');
+      element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const afterEscape = element.classList.contains('dragging');
+      element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
+      window.dispatchEvent(new Event('blur'));
+      return { afterLeave, afterEscape, afterBlur: element.classList.contains('dragging') };
+    });
+    assert.deepEqual(state, { afterLeave: false, afterEscape: false, afterBlur: false });
+  });
+});
+
+test('复制按钮复制当前笔记的完整原始文本', async () => {
+  await withPage(async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: text => { window.__copiedText = text; return Promise.resolve(); } }
+      });
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    const content = '# 标题\n\n完整文本 $E=mc^2$\n最后一行';
+    await page.locator('#editorText').fill(content);
+    await page.getByRole('button', { name: '复制当前笔记全文' }).click();
+    assert.equal(await page.evaluate(() => window.__copiedText), content);
+  });
 });
 
 test('Service Worker 控制页面并支持离线重载', async () => {

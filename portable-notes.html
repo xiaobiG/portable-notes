@@ -29,7 +29,7 @@
   }
 
   *{box-sizing:border-box}
-  html,body{height:100%;margin:0;background:var(--bg);color:var(--text)}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--text);overflow:hidden;overscroll-behavior:none}
   body{
     font-family:var(--font-body);
     overflow:hidden;
@@ -38,7 +38,10 @@
   button,input,textarea{font:inherit}
 
   .app{
-    height:100dvh;
+    position:fixed;
+    inset:0;
+    min-height:0;
+    overflow:hidden;
     display:grid;
     grid-template-columns:var(--sidebar) minmax(0,1fr);
     background:#fff;
@@ -46,6 +49,8 @@
 
   .sidebar{
     min-width:0;
+    min-height:0;
+    overflow:hidden;
     border-right:1px solid var(--line);
     display:flex;
     flex-direction:column;
@@ -167,6 +172,9 @@
     flex:1;
     min-height:0;
     overflow:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+    touch-action:pan-y;
     padding:6px;
   }
 
@@ -293,6 +301,7 @@
     align-items:center;
     gap:3px;
     flex:0 0 auto;
+    min-width:0;
   }
 
   .save-state{
@@ -310,17 +319,21 @@
     min-height:0;
     display:grid;
     grid-template-rows:minmax(0,1fr) auto;
+    overflow:hidden;
   }
 
   .text-shell{
     min-height:0;
     padding:18px 22px 10px;
     position:relative;
+    display:flex;
+    overflow:hidden;
   }
 
   .editor-text{
     width:100%;
-    height:100%;
+    height:auto;
+    flex:1;
     min-height:0;
     resize:none;
     border:0;
@@ -335,6 +348,8 @@
     line-height:1.72;
     tab-size:2;
     scrollbar-gutter:stable;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
   }
   .editor-text::placeholder{color:#b8b8b8}
 
@@ -681,6 +696,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M12 4v11m-4-4 4 4 4-4"/><path d="M5 20h14"/></svg>
         </button>
 
+        <button class="icon-btn" id="copyTextBtn" title="复制当前笔记全文" aria-label="复制当前笔记全文">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+        </button>
+
         <button class="icon-btn" id="pinBtn" title="置顶/取消置顶" aria-label="置顶">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="m14 4 6 6-3 1-4 4-1 5-2-2-2-2-4-4 5-1 4-4z"/><path d="m9 15-5 5"/></svg>
         </button>
@@ -838,6 +857,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     previewModeBtn: $('#previewModeBtn'),
     openTextBtn: $('#openTextBtn'),
     saveFileBtn: $('#saveFileBtn'),
+    copyTextBtn: $('#copyTextBtn'),
     installBtn: $('#installBtn'),
     textFileInput: $('#textFileInput'),
     editorMain: $('#editorMain'),
@@ -1793,6 +1813,31 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     toastTimer = setTimeout(() => el.toast.classList.remove('show'), 1500);
   }
 
+  async function copyCurrentText() {
+    const note = getActive();
+    if (!note) return;
+    const text = el.editorText.value;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const fallback = document.createElement('textarea');
+        fallback.value = text;
+        fallback.setAttribute('readonly', '');
+        fallback.style.cssText = 'position:fixed;left:-9999px;top:0';
+        document.body.append(fallback);
+        fallback.select();
+        const copied = document.execCommand('copy');
+        fallback.remove();
+        if (!copied) throw new Error('Clipboard copy command failed');
+      }
+      toast('COPIED');
+    } catch (error) {
+      console.error('Copy failed', error);
+      toast('COPY FAILED');
+    }
+  }
+
   function openSidebar() {
     el.sidebar.classList.add('open');
     el.mobileBackdrop.classList.add('show');
@@ -1849,6 +1894,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       await importTextFile(file);
     });
     el.saveFileBtn.addEventListener('click', exportCurrentFile);
+    el.copyTextBtn.addEventListener('click', copyCurrentText);
     el.installBtn.addEventListener('click', async () => {
       if (!deferredInstallPrompt) return;
       await deferredInstallPrompt.prompt();
@@ -1950,26 +1996,40 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       e.stopPropagation();
     };
 
-    ['dragenter','dragover'].forEach(type => {
-      el.dropZone.addEventListener(type, e => {
-        prevent(e);
-        draggingDepth++;
-        el.dropZone.classList.add('dragging');
-      });
+    const hasDraggedFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+    const resetImageDrag = () => {
+      draggingDepth = 0;
+      el.dropZone.classList.remove('dragging');
+    };
+
+    el.dropZone.addEventListener('dragenter', e => {
+      if (!hasDraggedFiles(e)) return;
+      prevent(e);
+      draggingDepth++;
+      el.dropZone.classList.add('dragging');
+    });
+
+    el.dropZone.addEventListener('dragover', e => {
+      if (!hasDraggedFiles(e)) return;
+      prevent(e);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     });
 
     el.dropZone.addEventListener('dragleave', e => {
+      if (!hasDraggedFiles(e)) return;
       prevent(e);
       draggingDepth = Math.max(0, draggingDepth - 1);
-      if (!draggingDepth) el.dropZone.classList.remove('dragging');
+      if (!draggingDepth) resetImageDrag();
     });
 
     el.dropZone.addEventListener('drop', async e => {
       prevent(e);
-      draggingDepth = 0;
-      el.dropZone.classList.remove('dragging');
+      resetImageDrag();
       await addImageFiles(e.dataTransfer?.files);
     });
+
+    document.addEventListener('dragend', resetImageDrag);
+    window.addEventListener('blur', resetImageDrag);
 
     document.addEventListener('keydown', async e => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1986,6 +2046,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       }
 
       if (e.key === 'Escape') {
+        resetImageDrag();
         setNewNoteMenu(false);
         closeCollectionDialog();
         closeCollectionDelete();
@@ -1998,7 +2059,10 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
     // 切出页面时立即落盘未完成的编辑。
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && getActive()) persistActive({ immediate: true });
+      if (document.hidden) {
+        resetImageDrag();
+        if (getActive()) persistActive({ immediate: true });
+      }
     });
 
     window.addEventListener('beforeunload', () => {
