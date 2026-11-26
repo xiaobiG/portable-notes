@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { dropFiles } from './helpers/files.mjs';
 
 const CHROME = [
   process.env.CHROME_PATH,
@@ -365,10 +366,13 @@ test('导入同名集合时合并到本地集合', async () => {
   });
 });
 
-test('TXT 文件导入后禁用预览并可下载原文', async () => {
+test('TXT 文件预览保存为笔记后可下载原文', async () => {
   await withPage(async ({ page }) => {
-    await page.locator('#textFileInput').setInputFiles('tests/fixture.txt');
-    await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'TXT');
+    await dropFiles(page, [{ name: 'fixture.txt', type: 'text/plain', content: await fs.readFile('tests/fixture.txt', 'utf8') }]);
+    await page.locator('#previewBanner').waitFor();
+    assert.equal(await page.locator('#titleInput').inputValue(), 'fixture.txt');
+    await page.locator('#savePreviewBtn').click();
+    await page.waitForFunction(() => document.querySelector('#previewBanner').hidden);
     assert.equal(await page.locator('#titleInput').inputValue(), 'fixture');
     assert.equal(await page.locator('#previewModeBtn').isDisabled(), true);
     const downloadPromise = page.waitForEvent('download');
@@ -415,12 +419,12 @@ test('输入后立即新建不会丢失上一条笔记', async () => {
   });
 });
 
-test('输入后立即导入文件不会丢失上一条笔记', async () => {
+test('输入后立即预览文件不会丢失上一条笔记', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#titleInput').fill('Before import');
     await page.locator('#editorText').fill('persist before import');
-    await page.locator('#textFileInput').setInputFiles('tests/fixture.txt');
-    await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'TXT');
+    await dropFiles(page, [{ name: 'fixture.txt', type: 'text/plain', content: await fs.readFile('tests/fixture.txt', 'utf8') }]);
+    await page.locator('#previewBanner').waitFor();
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('.note-item', { hasText: 'Before import' }).click();
     assert.equal(await page.locator('#editorText').inputValue(), 'persist before import');
@@ -504,7 +508,7 @@ test('移动端工具栏保留可用的标题输入宽度', async () => {
     const collectionGridArea = await page.locator('#moveCollectionSelect').evaluate(element => getComputedStyle(element).gridArea);
     assert.equal(collectionGridArea, 'collection');
     assert.equal(await page.locator('#moveCollectionSelect').isVisible(), true);
-    assert.equal(await page.locator('#openTextBtn').isVisible(), true);
+    assert.equal(await page.locator('#openTextBtn').count(), 0);
     const preview = page.locator('#previewModeBtn');
     assert.equal(await preview.isVisible(), true);
     const buttonBounds = await preview.boundingBox();
@@ -591,19 +595,19 @@ test('拖放遮罩会在离开、取消和窗口失焦时复位', async () => {
   await withPage(async ({ page }) => {
     const state = await page.locator('#dropZone').evaluate(element => {
       const transfer = new DataTransfer();
-      transfer.items.add(new File(['image'], 'test.png', { type: 'image/png' }));
+      transfer.items.add(new File(['text'], 'test.txt', { type: 'text/plain' }));
       element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
       for (let index = 0; index < 5; index++) {
         element.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer: transfer }));
       }
       element.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: transfer }));
-      const afterLeave = element.classList.contains('dragging');
+      const afterLeave = document.querySelector('#fileDropOverlay').classList.contains('show');
       element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      const afterEscape = element.classList.contains('dragging');
+      const afterEscape = document.querySelector('#fileDropOverlay').classList.contains('show');
       element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: transfer }));
       window.dispatchEvent(new Event('blur'));
-      return { afterLeave, afterEscape, afterBlur: element.classList.contains('dragging') };
+      return { afterLeave, afterEscape, afterBlur: document.querySelector('#fileDropOverlay').classList.contains('show') };
     });
     assert.deepEqual(state, { afterLeave: false, afterEscape: false, afterBlur: false });
   });

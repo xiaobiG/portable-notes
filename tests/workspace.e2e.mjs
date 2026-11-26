@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { pasteImage } from './helpers/files.mjs';
 
 const chrome = [process.env.CHROME_PATH, chromium.executablePath(), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(file => fs.existsSync(file));
 if (!chrome) throw new Error('找不到 Chrome/Chromium');
@@ -367,7 +368,7 @@ test('异步读取图片时切换标签仍将图片保存到原文档', async ()
       const read = FileReader.prototype.readAsDataURL;
       FileReader.prototype.readAsDataURL = function (file) { setTimeout(() => read.call(this, file), 700); };
     });
-    await page.locator('#imageInput').setInputFiles('assets/icons/icon-192.png');
+    await pasteImage(page);
     await page.locator('.workspace-tab', { hasText: 'Text B' }).locator('.tab-select').click();
     await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Text B');
     await page.waitForTimeout(1400);
@@ -423,7 +424,7 @@ test('后台图片保存失败后可切回原标签重试并保留图片', async
         return window.__originalPut.call(this, value, ...args);
       };
     });
-    await page.locator('#imageInput').setInputFiles('assets/icons/icon-192.png');
+    await pasteImage(page);
     await page.locator('.workspace-tab', { hasText: 'Active B' }).locator('.tab-select').click();
     await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Active B');
     await page.locator('.workspace-tab.save-error', { hasText: 'Failed image A' }).waitFor();
@@ -447,7 +448,7 @@ test('图片读取期间删除原文档不会使该文档重新出现', async ()
       const read = FileReader.prototype.readAsDataURL;
       FileReader.prototype.readAsDataURL = function (file) { setTimeout(() => read.call(this, file), 700); };
     });
-    await page.locator('#imageInput').setInputFiles('assets/icons/icon-192.png');
+    await pasteImage(page);
     await page.locator('#deleteBtn').click();
     await page.locator('#confirmDeleteBtn').click();
     await page.waitForFunction(() => document.querySelectorAll('.workspace-tab').length === 0);

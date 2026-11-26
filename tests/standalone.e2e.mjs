@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { pasteImage } from './helpers/files.mjs';
 
 const CHROME = [process.env.CHROME_PATH, chromium.executablePath(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -38,7 +39,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     await original.locator('#newBtn').click();
     await original.locator('#titleInput').fill('Offline transfer');
     await original.locator('#editorText').fill('# Offline\n\n$E=mc^2$');
-    await original.locator('#imageInput').setInputFiles('assets/icons/icon-192.png');
+    await pasteImage(original);
     await original.waitForFunction(() => document.querySelector('#imageCountLabel')?.textContent.includes('1'));
     const downloaded = original.waitForEvent('download');
     await original.locator('#exportBtn').click();

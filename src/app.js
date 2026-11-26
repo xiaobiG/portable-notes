@@ -45,17 +45,17 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     moveCollectionSelect: $('#moveCollectionSelect'),
     editModeBtn: $('#editModeBtn'),
     previewModeBtn: $('#previewModeBtn'),
-    openTextBtn: $('#openTextBtn'),
     saveFileBtn: $('#saveFileBtn'),
     copyTextBtn: $('#copyTextBtn'),
     randomNoteBtn: $('#randomNoteBtn'),
     installBtn: $('#installBtn'),
-    textFileInput: $('#textFileInput'),
     editorMain: $('#editorMain'),
     dropZone: $('#dropZone'),
+    fileDropOverlay: $('#fileDropOverlay'),
+    previewBanner: $('#previewBanner'),
+    savePreviewBtn: $('#savePreviewBtn'),
     saveState: $('#saveState'),
     pinBtn: $('#pinBtn'),
-    imageBtn: $('#imageBtn'),
     exportBtn: $('#exportBtn'),
     importBtn: $('#importBtn'),
     deleteBtn: $('#deleteBtn'),
@@ -66,7 +66,6 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     attachments: $('#attachments'),
     imageCountLabel: $('#imageCountLabel'),
     imageGrid: $('#imageGrid'),
-    imageInput: $('#imageInput'),
     importInput: $('#importInput'),
     deleteModal: $('#deleteModal'),
     cancelDeleteBtn: $('#cancelDeleteBtn'),
@@ -91,8 +90,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   let db = null;
   let notes = [];
+  const filePreviews = new Map();
+  const savingPreviews = new Set();
+  let libraryMutationInProgress = false;
   let collections = [];
   let activeId = null;
+  let lastPersistentId = null;
   let activeCollectionId = 'all';
   let tabs = [];
   let tabViews = Object.create(null);
@@ -110,6 +113,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let saveTimer = null;
   let pendingImport = null;
   let draggingDepth = 0;
+  const MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
   let viewMode = 'edit';
   let deferredInstallPrompt = null;
   let previewTimer = null;
@@ -247,7 +251,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   function getActive() {
-    return notes.find(n => n.id === activeId) || null;
+    return notes.find(n => n.id === activeId) || filePreviews.get(activeId) || null;
   }
 
   function sortNotes(list) {
@@ -463,6 +467,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   function renderEditor() {
     const note = getActive();
+    const isFilePreview = Boolean(note?.isFilePreview);
+    el.previewBanner.hidden = !isFilePreview;
+    el.savePreviewBtn.disabled = savingPreviews.has(activeId);
+    el.editModeBtn.textContent = isFilePreview ? '原文' : 'EDIT';
+    el.previewModeBtn.textContent = isFilePreview ? '预览' : 'PREVIEW';
+    el.editorText.readOnly = isFilePreview;
 
     if (!note) {
       el.titleInput.value = '';
@@ -473,7 +483,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       el.editorText.disabled = true;
       el.previewModeBtn.disabled = true;
       el.moveCollectionSelect.disabled = true;
-      [el.pinBtn, el.imageBtn, el.deleteBtn, el.saveFileBtn, el.copyTextBtn].forEach(button => { button.disabled = true; });
+      [el.pinBtn, el.deleteBtn, el.saveFileBtn, el.copyTextBtn].forEach(button => { button.disabled = true; });
       el.moveCollectionSelect.innerHTML = '<option value="">UNCATEGORIZED</option>';
       el.formatBadge.textContent = '—';
       el.attachments.classList.add('hidden');
@@ -482,12 +492,13 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       return;
     }
 
-    el.titleInput.disabled = false;
+    el.titleInput.disabled = isFilePreview;
     el.editorText.disabled = false;
-    [el.pinBtn, el.imageBtn, el.deleteBtn, el.saveFileBtn, el.copyTextBtn].forEach(button => { button.disabled = false; });
+    [el.pinBtn, el.deleteBtn, el.saveFileBtn].forEach(button => { button.disabled = isFilePreview; });
+    el.copyTextBtn.disabled = false;
     el.previewModeBtn.disabled = note.format !== 'md';
-    el.moveCollectionSelect.disabled = false;
-    el.moveCollectionSelect.innerHTML = [
+    el.moveCollectionSelect.disabled = isFilePreview;
+    el.moveCollectionSelect.innerHTML = isFilePreview ? '<option value="">未保存</option>' : [
       '<option value="">UNCATEGORIZED</option>',
       ...sortCollections(collections).map(collection => `<option value="${escapeHtml(collection.id)}">${escapeHtml(collection.name)}</option>`)
     ].join('');
@@ -566,7 +577,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   function saveWorkspace() {
-    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ tabs, activeId, views: tabViews })); }
+    const persistentTabs = tabs.filter(tab => !filePreviews.has(tab.id));
+    const ids = new Set(persistentTabs.map(tab => tab.id));
+    if (!ids.has(lastPersistentId)) lastPersistentId = persistentTabs[0]?.id || null;
+    const persistentActiveId = ids.has(activeId) ? activeId : lastPersistentId;
+    const views = Object.fromEntries(Object.entries(tabViews).filter(([id]) => ids.has(id)));
+    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ tabs: persistentTabs, activeId: persistentActiveId, views })); }
     catch (error) { console.error(error); toast('标签状态保存失败'); }
   }
 
@@ -588,6 +604,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   function openTab(id) {
     if (!tabs.some(tab => tab.id === id)) tabs.push({ id, pinned: false });
     activeId = id;
+    if (!filePreviews.has(id)) lastPersistentId = id;
     saveWorkspace();
   }
 
@@ -596,11 +613,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   function renderTabs() {
     const colors = { red: '#d05b5b', orange: '#d8894b', yellow: '#bb9a2f', green: '#57996a', blue: '#5687c5', purple: '#9670ba' };
     el.tabsList.innerHTML = tabs.map(tab => {
-      const note = notes.find(item => item.id === tab.id);
+      const note = notes.find(item => item.id === tab.id) || filePreviews.get(tab.id);
       if (!note) return '';
-      return `<div class="workspace-tab ${tab.id === activeId ? 'active' : ''} ${failedNoteSaves.has(tab.id) ? 'save-error' : ''}" data-tab-id="${escapeHtml(tab.id)}" draggable="true" style="--tab-color:${colors[note.tabColor] || (tab.id === activeId ? '#333' : 'transparent')}" role="tab" aria-selected="${tab.id === activeId}">
-        <button class="tab-select" type="button" title="${escapeHtml(note.title || 'Untitled')}${failedNoteSaves.has(tab.id) ? ' - 保存失败，请重试' : ''}">${tab.pinned ? '📌 ' : ''}${failedNoteSaves.has(tab.id) ? '● ' : ''}${escapeHtml(note.title || 'Untitled')}</button>
-        <button class="tab-menu" type="button" aria-label="标签操作 ${escapeHtml(note.title || 'Untitled')}" title="标签操作">⋯</button>
+      return `<div class="workspace-tab ${note.isFilePreview ? 'preview-tab' : ''} ${tab.id === activeId ? 'active' : ''} ${failedNoteSaves.has(tab.id) ? 'save-error' : ''}" data-tab-id="${escapeHtml(tab.id)}" draggable="true" style="--tab-color:${colors[note.tabColor] || (tab.id === activeId ? '#333' : 'transparent')}" role="tab" aria-selected="${tab.id === activeId}">
+        <button class="tab-select" type="button" title="${escapeHtml(note.title || 'Untitled')}${failedNoteSaves.has(tab.id) ? ' - 保存失败，请重试' : ''}">${tab.pinned ? '📌 ' : ''}${failedNoteSaves.has(tab.id) ? '● ' : ''}${note.isFilePreview ? '预览 · ' : ''}${escapeHtml(note.title || 'Untitled')}</button>
+        ${note.isFilePreview ? '' : `<button class="tab-menu" type="button" aria-label="标签操作 ${escapeHtml(note.title || 'Untitled')}" title="标签操作">⋯</button>`}
         ${tab.pinned ? '' : `<button class="tab-close" type="button" aria-label="关闭 ${escapeHtml(note.title || 'Untitled')}">×</button>`}</div>`;
     }).join('');
     el.tabsList.querySelectorAll('.workspace-tab').forEach(item => {
@@ -621,17 +638,18 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         tabs = next; draggingCollection = false; saveWorkspace(); renderTabs();
       });
       const menu = item.querySelector('.tab-menu');
-      menu.addEventListener('click', event => { event.stopPropagation(); showTabMenu(id, menu, colors); });
-      item.addEventListener('contextmenu', event => { event.preventDefault(); showTabMenu(id, menu, colors); });
+      menu?.addEventListener('click', event => { event.stopPropagation(); showTabMenu(id, menu, colors); });
+      if (menu) item.addEventListener('contextmenu', event => { event.preventDefault(); showTabMenu(id, menu, colors); });
     });
   }
 
   async function closeTab(id) {
+    if (savingPreviews.has(id)) { toast('请等待预览保存完成'); return; }
     if (activeId === id && !await flushActive()) return;
     captureTabView();
     const index = tabs.findIndex(tab => tab.id === id);
     if (index < 0) return;
-    tabs.splice(index, 1); delete tabViews[id];
+    tabs.splice(index, 1); delete tabViews[id]; filePreviews.delete(id);
     if (activeId === id) activeId = tabs[Math.min(index, tabs.length - 1)]?.id || null;
     closeTabMenu(); saveWorkspace(); renderList(); restoreTabView(activeId);
   }
@@ -700,7 +718,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   async function persistActive({ immediate = false } = {}) {
     const note = getActive();
-    if (!note) return true;
+    if (!note || note.isFilePreview) return true;
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (immediate) return queueNoteSave(note);
     setSaveState('EDITING', 'saving');
@@ -710,7 +728,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   async function flushActive() {
     const note = getActive();
-    if (!note) return true;
+    if (!note || note.isFilePreview) return true;
     while (true) {
       const revision = editRevision;
       const currentSave = saveTimer ? persistActive({ immediate: true }) : saveChain;
@@ -744,7 +762,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       toast('新建失败');
     } finally {
       creatingNote = false;
-      el.titleInput.disabled = !getActive();
+      el.titleInput.disabled = !getActive() || Boolean(getActive()?.isFilePreview);
       el.editorText.disabled = !getActive();
     }
   }
@@ -756,7 +774,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   async function selectNoteNow(id) {
-    const target = notes.find(note => note.id === id);
+    const target = notes.find(note => note.id === id) || filePreviews.get(id);
     if (!target) return false;
     if (id === activeId) return true;
     if (!await flushActive()) return false;
@@ -764,7 +782,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     openTab(id);
     renderList();
     restoreTabView(id);
-    setSaveState(failedNoteSaves.has(id) ? 'SAVE ERROR' : 'READY', failedNoteSaves.has(id) ? 'error' : '');
+    setSaveState(target.isFilePreview ? 'PREVIEW' : (failedNoteSaves.has(id) ? 'SAVE ERROR' : 'READY'), failedNoteSaves.has(id) ? 'error' : '');
     return true;
   }
 
@@ -812,7 +830,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   async function addImageFiles(files) {
     const note = getActive();
-    if (!note || !files?.length) return;
+    if (!note || note.isFilePreview || !files?.length) return;
 
     const imageFiles = Array.from(files).filter(file => file.type.startsWith('image/'));
     if (!imageFiles.length) return;
@@ -858,7 +876,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   async function deleteActive() {
     const note = getActive();
-    if (!note) return;
+    if (!note || note.isFilePreview) return;
     if (!await flushActive()) return;
 
     const id = note.id;
@@ -883,32 +901,60 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     }
   }
 
-  async function importTextFile(file) {
-    if (!file) return;
-    if (!await flushActive()) return;
+  async function openFilePreview(files) {
+    if (files.length !== 1) { toast('请一次拖入一个 TXT 或 Markdown 文件'); return; }
+    const file = files[0];
+    if (file.size > MAX_PREVIEW_BYTES) { toast('文件过大：预览限制 10 MiB'); return; }
     try {
-      const imported = await parseTextFile(file);
-      const now = Date.now();
-      const note = normalizeNote({
-        ...imported,
-        id: uid(),
-        pinned: false,
-        images: [],
-        createdAt: now,
-        updatedAt: now
-      });
-      await idbPut(note);
+      const parsed = await parseTextFile(file);
+      if (!await flushActive()) return;
       captureTabView();
-      notes.push(note);
-      openTab(note.id);
-      viewMode = 'edit';
+      const id = `preview-${uid()}`;
+      const preview = { id, title: parsed.sourceName, savedTitle: parsed.title, content: parsed.content,
+        format: parsed.format, isFilePreview: true, images: [], pinned: false, updatedAt: Date.now() };
+      filePreviews.set(id, preview);
+      tabViews[id] = { mode: preview.format === 'md' ? 'preview' : 'edit' };
+      openTab(id);
       renderList();
-      renderEditor();
-      setSaveState('SAVED');
-      toast(`${note.format.toUpperCase()} FILE OPENED`);
+      restoreTabView(id);
+      setSaveState('PREVIEW');
+      closeSidebar();
+    } catch (error) {
+      if (error?.message !== '仅支持 .txt 和 .md 文件') console.error(error);
+      toast(error?.message || '文件读取失败');
+    }
+  }
+
+  async function saveFilePreview() {
+    const preview = getActive();
+    if (!preview?.isFilePreview || savingPreviews.has(preview.id)) return;
+    if (libraryMutationInProgress) { toast('请等待备份导入或集合删除完成'); return; }
+    savingPreviews.add(preview.id);
+    el.savePreviewBtn.disabled = true;
+    const collectionId = resolveCollectionId(activeCollectionId, collections);
+    const note = normalizeNote({ id: uid(), title: preview.savedTitle, content: preview.content,
+      format: preview.format, collectionId, createdAt: Date.now(), updatedAt: Date.now() });
+    try {
+      await idbPut(note);
+      notes.push(note);
+      const index = tabs.findIndex(tab => tab.id === preview.id);
+      if (index >= 0) {
+        tabs[index] = { id: note.id, pinned: false };
+        if (tabViews[preview.id]) tabViews[note.id] = tabViews[preview.id];
+      }
+      delete tabViews[preview.id];
+      filePreviews.delete(preview.id);
+      if (activeId === preview.id) { activeId = note.id; lastPersistentId = note.id; }
+      saveWorkspace();
+      renderList();
+      if (activeId === note.id) { renderEditor(); setSaveState('SAVED'); }
+      toast('已保存为笔记');
     } catch (error) {
       console.error(error);
-      toast(error?.message || '文件打开失败');
+      toast('保存失败，预览仍保留');
+    } finally {
+      savingPreviews.delete(preview.id);
+      el.savePreviewBtn.disabled = savingPreviews.has(activeId);
     }
   }
 
@@ -1033,33 +1079,36 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   async function importBackup(imported) {
-    if (!await flushActive()) return;
-    const collectionMap = new Map(collections.map(collection => [collection.id, collection]));
-    const collectionByName = new Map(collections.map(collection => [collection.name.toLocaleLowerCase(), collection]));
-    const importedCollectionRemap = new Map();
-    let nextOrder = collections.reduce((max, item) => Math.max(max, item.sortOrder ?? -1), -1) + 1;
-    sortCollections(imported.collections).forEach(collection => {
-      const sameName = collectionByName.get(collection.name.toLocaleLowerCase());
-      if (sameName && sameName.id !== collection.id) {
-        importedCollectionRemap.set(collection.id, sameName.id);
-        return;
-      }
-      const existing = collectionMap.get(collection.id);
-      const merged = { ...collection, sortOrder: existing?.sortOrder ?? nextOrder++ };
-      collectionMap.set(collection.id, merged);
-      collectionByName.set(collection.name.toLocaleLowerCase(), merged);
-    });
-    const mergedCollections = Array.from(collectionMap.values());
-    const noteMap = new Map(notes.map(note => [note.id, note]));
-    imported.notes.forEach(note => noteMap.set(note.id, {
-      ...note,
-      collectionId: resolveCollectionId(importedCollectionRemap.get(note.collectionId) || note.collectionId, mergedCollections)
-    }));
-    const mergedNotes = Array.from(noteMap.values());
-
-    setSaveState('IMPORTING', 'saving');
-
+    if (savingPreviews.size) { toast('请等待预览保存完成'); return; }
+    if (libraryMutationInProgress) { toast('请等待备份导入或集合删除完成'); return; }
+    libraryMutationInProgress = true;
     try {
+      if (!await flushActive()) return;
+      const collectionMap = new Map(collections.map(collection => [collection.id, collection]));
+      const collectionByName = new Map(collections.map(collection => [collection.name.toLocaleLowerCase(), collection]));
+      const importedCollectionRemap = new Map();
+      let nextOrder = collections.reduce((max, item) => Math.max(max, item.sortOrder ?? -1), -1) + 1;
+      sortCollections(imported.collections).forEach(collection => {
+        const sameName = collectionByName.get(collection.name.toLocaleLowerCase());
+        if (sameName && sameName.id !== collection.id) {
+          importedCollectionRemap.set(collection.id, sameName.id);
+          return;
+        }
+        const existing = collectionMap.get(collection.id);
+        const merged = { ...collection, sortOrder: existing?.sortOrder ?? nextOrder++ };
+        collectionMap.set(collection.id, merged);
+        collectionByName.set(collection.name.toLocaleLowerCase(), merged);
+      });
+      const mergedCollections = Array.from(collectionMap.values());
+      const noteMap = new Map(notes.map(note => [note.id, note]));
+      imported.notes.forEach(note => noteMap.set(note.id, {
+        ...note,
+        collectionId: resolveCollectionId(importedCollectionRemap.get(note.collectionId) || note.collectionId, mergedCollections)
+      }));
+      const mergedNotes = Array.from(noteMap.values());
+
+      setSaveState('IMPORTING', 'saving');
+
       const tx = db.transaction([STORE, COLLECTIONS_STORE], 'readwrite');
       const noteStore = tx.objectStore(STORE);
       const collectionStore = tx.objectStore(COLLECTIONS_STORE);
@@ -1076,19 +1125,21 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       notes = mergedNotes;
       imported.notes.forEach(note => { failedNoteSaves.delete(note.id); noteSaveVersions.delete(note.id); });
       if (!activeId && notes.length) openTab(sortNotes(notes)[0].id);
-      tabs = tabs.filter(tab => notes.some(note => note.id === tab.id));
+      tabs = tabs.filter(tab => notes.some(note => note.id === tab.id) || filePreviews.has(tab.id));
       saveWorkspace();
       el.importModal.classList.remove('show');
       pendingImport = null;
 
       renderList();
       renderEditor();
-      setSaveState('SAVED');
+      setSaveState(getActive()?.isFilePreview ? 'PREVIEW' : 'SAVED');
       toast(`${imported.notes.length} NOTES IMPORTED`);
     } catch (err) {
       console.error(err);
       setSaveState('IMPORT ERROR', 'error');
       toast('导入失败');
+    } finally {
+      libraryMutationInProgress = false;
     }
   }
 
@@ -1187,9 +1238,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function deleteCollection() {
     const collectionId = pendingCollectionDeleteId;
     if (!collectionId) return;
-    if (!await flushActive()) return;
-    const affected = notes.filter(note => note.collectionId === collectionId);
+    if (savingPreviews.size) { toast('请等待预览保存完成'); return; }
+    if (libraryMutationInProgress) { toast('请等待备份导入或集合删除完成'); return; }
+    libraryMutationInProgress = true;
     try {
+      if (!await flushActive()) return;
+      const affected = notes.filter(note => note.collectionId === collectionId);
       await idbDeleteCollectionAndUnassignNotes(collectionId);
       const now = Date.now();
       affected.forEach(note => { note.collectionId = null; note.updatedAt = now; });
@@ -1202,6 +1256,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     } catch (error) {
       console.error(error);
       toast('集合删除失败');
+    } finally {
+      libraryMutationInProgress = false;
     }
   }
 
@@ -1289,12 +1345,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.mobileBackdrop.addEventListener('click', closeSidebar);
     el.editModeBtn.addEventListener('click', () => setViewMode('edit'));
     el.previewModeBtn.addEventListener('click', () => setViewMode('preview'));
-    el.openTextBtn.addEventListener('click', () => el.textFileInput.click());
-    el.textFileInput.addEventListener('change', async () => {
-      const file = el.textFileInput.files?.[0];
-      el.textFileInput.value = '';
-      await importTextFile(file);
-    });
+    el.savePreviewBtn.addEventListener('click', saveFilePreview);
     el.saveFileBtn.addEventListener('click', exportCurrentFile);
     el.copyTextBtn.addEventListener('click', copyCurrentText);
     el.randomNoteBtn.addEventListener('click', roamRandomNote);
@@ -1340,15 +1391,6 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     });
 
     el.pinBtn.addEventListener('click', togglePin);
-
-    el.imageBtn.addEventListener('click', () => {
-      if (getActive()) el.imageInput.click();
-    });
-
-    el.imageInput.addEventListener('change', async () => {
-      await addImageFiles(el.imageInput.files);
-      el.imageInput.value = '';
-    });
 
     el.exportBtn.addEventListener('click', exportBackup);
 
@@ -1396,49 +1438,48 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       if (imageFiles.length) {
         e.preventDefault();
+        if (getActive()?.isFilePreview) { toast('请先保存为笔记，再粘贴图片'); return; }
         await addImageFiles(imageFiles);
       }
     });
 
-    const prevent = e => {
+    const hasDraggedFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+    const resetFileDrag = () => {
+      draggingDepth = 0;
+      el.fileDropOverlay.classList.remove('show');
+    };
+
+    document.addEventListener('dragenter', e => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      draggingDepth++;
+      el.fileDropOverlay.classList.add('show');
+    }, true);
+
+    document.addEventListener('dragover', e => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    }, true);
+
+    document.addEventListener('dragleave', e => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      draggingDepth = Math.max(0, draggingDepth - 1);
+      if (!draggingDepth) resetFileDrag();
+    }, true);
+
+    document.addEventListener('drop', e => {
+      if (!hasDraggedFiles(e)) return;
       e.preventDefault();
       e.stopPropagation();
-    };
+      const files = Array.from(e.dataTransfer?.files || []);
+      resetFileDrag();
+      openFilePreview(files);
+    }, true);
 
-    const hasDraggedFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
-    const resetImageDrag = () => {
-      draggingDepth = 0;
-      el.dropZone.classList.remove('dragging');
-    };
-
-    el.dropZone.addEventListener('dragenter', e => {
-      if (!hasDraggedFiles(e)) return;
-      prevent(e);
-      draggingDepth++;
-      el.dropZone.classList.add('dragging');
-    });
-
-    el.dropZone.addEventListener('dragover', e => {
-      if (!hasDraggedFiles(e)) return;
-      prevent(e);
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-    });
-
-    el.dropZone.addEventListener('dragleave', e => {
-      if (!hasDraggedFiles(e)) return;
-      prevent(e);
-      draggingDepth = Math.max(0, draggingDepth - 1);
-      if (!draggingDepth) resetImageDrag();
-    });
-
-    el.dropZone.addEventListener('drop', async e => {
-      prevent(e);
-      resetImageDrag();
-      await addImageFiles(e.dataTransfer?.files);
-    });
-
-    document.addEventListener('dragend', resetImageDrag);
-    window.addEventListener('blur', resetImageDrag);
+    document.addEventListener('dragend', resetFileDrag);
+    window.addEventListener('blur', resetFileDrag);
 
     document.addEventListener('keydown', async e => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1450,7 +1491,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (await persistActive({ immediate: true })) toast('SAVED');
+        if (getActive()?.isFilePreview) toast('请使用“保存为笔记”');
+        else if (await persistActive({ immediate: true })) toast('SAVED');
       }
 
       if (e.key === 'F2') {
@@ -1460,7 +1502,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       if (e.key === 'Escape') {
         closeTabMenu();
-        resetImageDrag();
+        resetFileDrag();
         setNewNoteMenu(false);
         closeCollectionDialog();
         closeCollectionDelete();
@@ -1475,7 +1517,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         captureTabView(); saveWorkspace();
-        resetImageDrag();
+        resetFileDrag();
         if (getActive()) persistActive({ immediate: true });
       }
     });
@@ -1484,7 +1526,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       captureTabView(); saveWorkspace();
       if (failedNoteSaves.size) { event.preventDefault(); event.returnValue = ''; }
       const note = getActive();
-      if (note && db) {
+      if (note && !note.isFilePreview && db) {
         try {
           const tx = db.transaction(STORE, 'readwrite');
           tx.objectStore(STORE).put(note);
@@ -1543,6 +1585,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
           tabs = [...tabs.filter(tab => tab.pinned), ...tabs.filter(tab => !tab.pinned)];
           tabViews = workspace.views && typeof workspace.views === 'object' && !Array.isArray(workspace.views) ? Object.assign(Object.create(null), workspace.views) : Object.create(null);
           activeId = tabs.some(tab => tab.id === workspace.activeId) ? workspace.activeId : tabs[0]?.id || null;
+          lastPersistentId = activeId;
           restored = true;
         }
       } catch (error) { console.error(error); }
