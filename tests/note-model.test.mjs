@@ -38,3 +38,9 @@ test('非法格式和非法集合 ID 回退到安全默认值', () => {
   assert.equal(note.format, 'md');
   assert.equal(note.collectionId, null);
 });
+
+test('标签颜色可随笔记归一化，非法颜色回退默认', () => {
+  assert.equal(normalizeNote({ tabColor: 'blue' }).tabColor, 'blue');
+  assert.equal(normalizeNote({ tabColor: 'url(javascript:bad)' }).tabColor, null);
+  assert.equal(normalizeNote({}).tabColor, null);
+});

@@ -30,6 +30,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     newMdBtn: $('#newMdBtn'),
     newTxtBtn: $('#newTxtBtn'),
     searchInput: $('#searchInput'),
+    collectionList: $('#collectionList'),
+    documentListTitle: $('#documentListTitle'),
+    documentListCount: $('#documentListCount'),
+    collectionsBackBtn: $('#collectionsBackBtn'),
+    tabsList: $('#tabsList'),
     noteList: $('#noteList'),
     noteCount: $('#noteCount'),
     addCollectionBtn: $('#addCollectionBtn'),
@@ -89,7 +94,16 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let collections = [];
   let activeId = null;
   let activeCollectionId = 'all';
-  let expandedCollectionIds = new Set();
+  let tabs = [];
+  let tabViews = Object.create(null);
+  let saveChain = Promise.resolve(true);
+  const failedNoteSaves = new Set();
+  const noteSaveVersions = new Map();
+  let navigationChain = Promise.resolve();
+  let editRevision = 0;
+  let creatingNote = false;
+  let draggingCollection = false;
+  const WORKSPACE_KEY = 'portable-notes-workspace-v1';
   let editingCollectionId = null;
   let pendingCollectionDeleteId = null;
   let filter = 'all';
@@ -162,10 +176,23 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   function idbGetAllCollections() {
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(COLLECTIONS_STORE, 'readonly');
-      const req = tx.objectStore(COLLECTIONS_STORE).getAll();
-      req.onsuccess = () => resolve(req.result || []);
+      const tx = db.transaction(COLLECTIONS_STORE, 'readwrite');
+      const store = tx.objectStore(COLLECTIONS_STORE);
+      const req = store.getAll();
+      let ordered = [];
+      req.onsuccess = () => {
+        const raw = req.result || [];
+        ordered = sortCollections(raw.map(normalizeCollection).filter(collection => collection.id && collection.name));
+        ordered.forEach((collection, index) => {
+          const original = raw.find(item => item.id === collection.id);
+          if (original.sortOrder !== index) store.put({ ...original, sortOrder: index });
+          collection.sortOrder = index;
+        });
+      };
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(ordered);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Collection migration aborted'));
     });
   }
 
@@ -223,11 +250,6 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     return notes.find(n => n.id === activeId) || null;
   }
 
-  function syncActiveCollectionContext(note = getActive()) {
-    activeCollectionId = note?.collectionId || '';
-    if (note?.collectionId) expandedCollectionIds.add(note.collectionId);
-  }
-
   function sortNotes(list) {
     return [...list].sort((a, b) => {
       if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
@@ -250,12 +272,9 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     });
   }
 
-  function saveExpandedCollections() {
-    localStorage.setItem('portable-notes-expanded-collections-v1', JSON.stringify([...expandedCollectionIds]));
-  }
-
   function renderNoteItem(note) {
     const preview = (note.content || '').replace(/\s+/g, ' ').trim() || (note.images?.length ? `[${note.images.length} image${note.images.length > 1 ? 's' : ''}]` : 'empty note');
+    const collectionName = note.collectionId ? collections.find(item => item.id === note.collectionId)?.name : 'UNCATEGORIZED';
     return `
       <div class="note-item ${note.id === activeId ? 'active' : ''}" data-id="${escapeHtml(note.id)}" draggable="true">
         <div class="note-title-row">
@@ -266,84 +285,145 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         <div class="note-meta">
           <span>${shortDate(note.updatedAt || note.createdAt)}</span>
           <span>${note.format.toUpperCase()}</span>
+          ${activeCollectionId === 'all' && collectionName ? `<span>${escapeHtml(collectionName)}</span>` : ''}
           ${note.images?.length ? `<span>${note.images.length} IMG</span>` : ''}
         </div>
       </div>`;
   }
 
-  function collectionGroup({ id, name, list, virtual = false, className = '' }) {
-    const expanded = virtual || Boolean(el.searchInput.value.trim()) || expandedCollectionIds.has(id);
-    const actions = virtual ? '' : `
-      <button class="collection-action collection-rename" type="button" title="重命名集合" aria-label="重命名 ${escapeHtml(name)}">✎</button>
-      <button class="collection-action collection-delete" type="button" title="删除集合" aria-label="删除 ${escapeHtml(name)}">×</button>`;
-    return `
-      <section class="collection-row ${className}" data-collection-id="${escapeHtml(id)}">
-        <div class="collection-header">
-          <button class="collection-toggle" type="button" aria-expanded="${expanded}">
-            <span class="collection-chevron">${expanded ? '▾' : '▸'}</span>
-            <span class="collection-name">${escapeHtml(name)}</span>
-            <span class="collection-count">${list.length}</span>
-          </button>
-          ${actions}
-        </div>
-        <div class="collection-notes" ${expanded ? '' : 'hidden'}>
-          ${list.length ? list.map(renderNoteItem).join('') : '<div class="collection-empty">EMPTY</div>'}
-        </div>
-      </section>`;
+  async function reorderCollection(sourceId, targetId, after = false, restoreFocus = false) {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const ordered = sortCollections(collections);
+    const source = ordered.find(item => item.id === sourceId);
+    const target = ordered.find(item => item.id === targetId);
+    if (!source || !target) return;
+    const next = ordered.filter(item => item.id !== sourceId);
+    next.splice(next.findIndex(item => item.id === targetId) + (after ? 1 : 0), 0, source);
+    try {
+      const tx = db.transaction(COLLECTIONS_STORE, 'readwrite');
+      const store = tx.objectStore(COLLECTIONS_STORE);
+      const existing = await new Promise((resolve, reject) => {
+        const request = store.getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const validExisting = existing.map(normalizeCollection).filter(item => item.id && item.name);
+      if (validExisting.length !== next.length || next.some(item => !validExisting.some(value => value.id === item.id))) {
+        tx.abort();
+        toast('集合已变化，请刷新后重试');
+        return;
+      }
+      const storedOrder = sortCollections(validExisting).map(item => item.id);
+      if (storedOrder.some((id, index) => id !== ordered[index].id)) {
+        tx.abort();
+        toast('集合顺序已变化，请刷新后重试');
+        return;
+      }
+      next.forEach((item, index) => store.put({ ...existing.find(value => value.id === item.id), sortOrder: index }));
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+      });
+      next.forEach((item, index) => { item.sortOrder = index; });
+      renderList();
+      if (restoreFocus) [...el.collectionList.querySelectorAll('.collection-row')].find(row => row.dataset.collectionId === sourceId)?.querySelector('.drag-handle')?.focus();
+      const selection = el.moveCollectionSelect.value;
+      el.moveCollectionSelect.innerHTML = ['<option value="">UNCATEGORIZED</option>', ...sortCollections(collections).map(collection => `<option value="${escapeHtml(collection.id)}">${escapeHtml(collection.name)}</option>`)].join('');
+      el.moveCollectionSelect.value = selection;
+    } catch (error) { console.error(error); toast('排序保存失败'); renderList(); }
   }
 
   function renderList() {
-    const list = filteredNotes();
-    const groups = sortCollections(collections).map(collection => collectionGroup({
-      id: collection.id,
-      name: collection.name,
-      list: list.filter(note => note.collectionId === collection.id)
-    }));
-    const uncategorized = list.filter(note => !note.collectionId);
-
-    el.noteList.innerHTML = [
-      `<section class="collection-row all-notes-row" data-collection-id="all">
-        <div class="collection-header"><button class="collection-toggle" type="button" aria-expanded="false">
-          <span class="collection-chevron">•</span><span class="collection-name">ALL NOTES</span><span class="collection-count">${list.length}</span>
-        </button></div>
-      </section>`,
-      ...groups,
-      collectionGroup({ id: '', name: 'UNCATEGORIZED', list: uncategorized, virtual: true, className: 'uncategorized-row' })
-    ].join('');
-
+    const all = filteredNotes();
+    const visible = activeCollectionId === 'all' ? all : all.filter(note => (note.collectionId || '') === activeCollectionId);
+    const ordered = sortCollections(collections);
+    const row = (id, name, count, virtual = false) => `
+      <div class="collection-row ${id === activeCollectionId ? 'active' : ''} ${id === '' ? 'uncategorized-row' : ''} ${id === 'all' ? 'all-notes-row' : ''}" data-collection-id="${escapeHtml(id)}">
+        ${virtual ? '' : `<button class="drag-handle" draggable="true" aria-label="拖动排序 ${escapeHtml(name)}，也可使用上下方向键" title="拖动排序">⋮⋮</button>`}
+        <button class="collection-toggle" type="button" aria-pressed="${id === activeCollectionId}"><span class="collection-name">${escapeHtml(name)}</span><span class="collection-count">${count}</span></button>
+        ${virtual ? '' : `<button class="collection-action collection-rename" type="button" aria-label="重命名 ${escapeHtml(name)}">✎</button><button class="collection-action collection-delete" type="button" aria-label="删除 ${escapeHtml(name)}">×</button>`}
+      </div>`;
+    el.collectionList.innerHTML = [row('all', 'ALL NOTES', notes.length, true),
+      ...ordered.map(item => row(item.id, item.name, notes.filter(note => note.collectionId === item.id).length)),
+      row('', 'UNCATEGORIZED', notes.filter(note => !note.collectionId).length, true)].join('');
+    el.documentListTitle.textContent = activeCollectionId === 'all' ? 'ALL NOTES' : (collections.find(item => item.id === activeCollectionId)?.name || 'UNCATEGORIZED');
+    el.documentListCount.textContent = `NOTES / ${visible.length}`;
     el.noteCount.textContent = `${notes.length} NOTE${notes.length === 1 ? '' : 'S'}`;
-
+    el.noteList.innerHTML = visible.length ? visible.map(renderNoteItem).join('') : '<div class="collection-empty">没有匹配的文档</div>';
     el.noteList.querySelectorAll('.note-item').forEach(item => {
-      item.addEventListener('click', () => {
-        selectNote(item.dataset.id);
-        closeSidebar();
-      });
-      item.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', item.dataset.id));
+      item.addEventListener('click', async () => { if (await selectNote(item.dataset.id)) closeSidebar(); });
+      item.addEventListener('dragstart', event => { event.dataTransfer.setData('application/x-portable-note', item.dataset.id); event.dataTransfer.effectAllowed = 'move'; });
     });
-
-    el.noteList.querySelectorAll('.collection-row').forEach(row => {
-      const collectionId = row.dataset.collectionId;
-      row.querySelector('.collection-toggle')?.addEventListener('click', () => {
-        activeCollectionId = collectionId === 'all' ? 'all' : collectionId;
-        if (collectionId && collectionId !== 'all') {
-          if (expandedCollectionIds.has(collectionId)) expandedCollectionIds.delete(collectionId);
-          else expandedCollectionIds.add(collectionId);
-          saveExpandedCollections();
+    el.collectionList.querySelectorAll('.collection-row').forEach(row => {
+      const id = row.dataset.collectionId;
+      row.querySelector('.collection-toggle').addEventListener('click', () => { activeCollectionId = id; el.sidebar.dataset.pane = 'notes'; renderList(); });
+      row.querySelector('.collection-rename')?.addEventListener('click', () => openCollectionDialog(id));
+      row.querySelector('.collection-delete')?.addEventListener('click', () => openCollectionDelete(id));
+      const handle = row.querySelector('.drag-handle');
+      let nativeDragStarted = false;
+      handle?.addEventListener('dragstart', event => { nativeDragStarted = true; draggingCollection = true; event.dataTransfer.setData('application/x-portable-collection', id); event.dataTransfer.effectAllowed = 'move'; });
+      handle?.addEventListener('dragend', () => { nativeDragStarted = false; draggingCollection = false; renderList(); });
+      handle?.addEventListener('keydown', event => {
+        if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const index = ordered.findIndex(item => item.id === id);
+        const target = ordered[index + (event.key === 'ArrowUp' ? -1 : 1)];
+        if (target) reorderCollection(id, target.id, event.key === 'ArrowDown', true);
+      });
+      handle?.addEventListener('pointerdown', event => {
+        draggingCollection = true;
+        if (event.pointerType !== 'touch') {
+          document.addEventListener('pointerup', () => {
+            if (!nativeDragStarted && draggingCollection) { draggingCollection = false; renderList(); }
+          }, { once: true });
+          return;
+        }
+        handle.setPointerCapture(event.pointerId);
+        const move = point => {
+          el.collectionList.querySelectorAll('.sort-before, .sort-after').forEach(item => item.classList.remove('sort-before', 'sort-after'));
+          const target = document.elementFromPoint(point.clientX, point.clientY)?.closest('.collection-row');
+          if (target?.dataset.collectionId && target.dataset.collectionId !== 'all') {
+            const rect = target.getBoundingClientRect();
+            target.classList.add(point.clientY > rect.top + rect.height / 2 ? 'sort-after' : 'sort-before');
+          }
+          const list = el.collectionList.getBoundingClientRect();
+          if (point.clientY < list.top + 28) el.collectionList.scrollTop -= 12;
+          else if (point.clientY > list.bottom - 28) el.collectionList.scrollTop += 12;
+        };
+        const finish = end => {
+          handle.removeEventListener('pointerup', finish);
+          handle.removeEventListener('pointercancel', cancel);
+          handle.removeEventListener('pointermove', move);
+          draggingCollection = false;
+          const target = document.elementFromPoint(end.clientX, end.clientY)?.closest('.collection-row');
+          if (target?.dataset.collectionId && target.dataset.collectionId !== 'all') {
+            const rect = target.getBoundingClientRect();
+            reorderCollection(id, target.dataset.collectionId, end.clientY > rect.top + rect.height / 2);
+          }
           renderList();
+        };
+        const cancel = () => { draggingCollection = false; renderList(); };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', finish);
+        handle.addEventListener('pointercancel', cancel);
+      });
+      row.addEventListener('dragover', event => {
+        const types = [...event.dataTransfer.types];
+        if ((types.includes('application/x-portable-note') && id !== 'all') || (types.includes('application/x-portable-collection') && id && id !== 'all')) {
+          event.preventDefault();
+          row.classList.remove('drag-over', 'sort-before', 'sort-after');
+          row.classList.add(types.includes('application/x-portable-note') ? 'drag-over' : (event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2 ? 'sort-after' : 'sort-before'));
         }
       });
-      row.querySelector('.collection-rename')?.addEventListener('click', () => openCollectionDialog(collectionId));
-      row.querySelector('.collection-delete')?.addEventListener('click', () => openCollectionDelete(collectionId));
-      if (collectionId !== 'all') {
-        row.addEventListener('dragover', event => { event.preventDefault(); row.classList.add('drag-over'); });
-        row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-        row.addEventListener('drop', event => {
-          event.preventDefault();
-          row.classList.remove('drag-over');
-          moveNoteToCollection(event.dataTransfer.getData('text/plain'), collectionId || null);
-        });
-      }
+      row.addEventListener('dragleave', () => row.classList.remove('drag-over', 'sort-before', 'sort-after'));
+      row.addEventListener('drop', event => {
+        event.preventDefault(); row.classList.remove('drag-over', 'sort-before', 'sort-after');
+        const noteId = event.dataTransfer.getData('application/x-portable-note');
+        const collectionId = event.dataTransfer.getData('application/x-portable-collection');
+        if (noteId && id !== 'all') moveNoteToCollection(noteId, id || null);
+        else if (collectionId && id && id !== 'all') reorderCollection(collectionId, id, event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2);
+      });
     });
+    renderTabs();
   }
 
   function renderPreview() {
@@ -369,7 +449,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     previewTimer = setTimeout(renderPreview, 140);
   }
 
-  function setViewMode(mode) {
+  function setViewMode(mode, { record = true } = {}) {
     const note = getActive();
     viewMode = mode === 'preview' && note?.format === 'md' ? 'preview' : 'edit';
     const previewing = viewMode === 'preview';
@@ -378,6 +458,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.editModeBtn.classList.toggle('active', !previewing);
     el.previewModeBtn.classList.toggle('active', previewing);
     if (previewing) renderPreview();
+    if (record && activeId) { captureTabView(); saveWorkspace(); }
   }
 
   function renderEditor() {
@@ -386,21 +467,24 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     if (!note) {
       el.titleInput.value = '';
       el.editorText.value = '';
+      el.editorText.placeholder = '选择或新建文档';
       el.markdownPreview.textContent = '';
       el.titleInput.disabled = true;
       el.editorText.disabled = true;
       el.previewModeBtn.disabled = true;
       el.moveCollectionSelect.disabled = true;
+      [el.pinBtn, el.imageBtn, el.deleteBtn, el.saveFileBtn, el.copyTextBtn].forEach(button => { button.disabled = true; });
       el.moveCollectionSelect.innerHTML = '<option value="">UNCATEGORIZED</option>';
       el.formatBadge.textContent = '—';
       el.attachments.classList.add('hidden');
-      setViewMode('edit');
+      setViewMode('edit', { record: false });
       updateStats();
       return;
     }
 
     el.titleInput.disabled = false;
     el.editorText.disabled = false;
+    [el.pinBtn, el.imageBtn, el.deleteBtn, el.saveFileBtn, el.copyTextBtn].forEach(button => { button.disabled = false; });
     el.previewModeBtn.disabled = note.format !== 'md';
     el.moveCollectionSelect.disabled = false;
     el.moveCollectionSelect.innerHTML = [
@@ -418,7 +502,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.editorText.value = note.content || '';
 
     if (note.format !== 'md') viewMode = 'edit';
-    setViewMode(viewMode);
+    setViewMode(viewMode, { record: false });
     renderImages();
     updateStats();
     updatePinState();
@@ -481,60 +565,175 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.saveState.className = `save-state ${cls}`.trim();
   }
 
+  function saveWorkspace() {
+    try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ tabs, activeId, views: tabViews })); }
+    catch (error) { console.error(error); toast('标签状态保存失败'); }
+  }
+
+  function captureTabView() {
+    if (!activeId) return;
+    tabViews[activeId] = { mode: viewMode, scroll: el.editorText.scrollTop, previewScroll: el.markdownPreview.scrollTop,
+      start: el.editorText.selectionStart, end: el.editorText.selectionEnd };
+  }
+
+  function restoreTabView(id) {
+    const state = tabViews[id] || {};
+    viewMode = state.mode === 'preview' ? 'preview' : 'edit';
+    renderEditor();
+    el.editorText.scrollTop = Number(state.scroll) || 0;
+    el.markdownPreview.scrollTop = Number(state.previewScroll) || 0;
+    if (Number.isInteger(state.start) && Number.isInteger(state.end)) el.editorText.setSelectionRange(state.start, state.end);
+  }
+
+  function openTab(id) {
+    if (!tabs.some(tab => tab.id === id)) tabs.push({ id, pinned: false });
+    activeId = id;
+    saveWorkspace();
+  }
+
+  function closeTabMenu() { document.querySelector('.tab-menu-popover')?.remove(); }
+
+  function renderTabs() {
+    const colors = { red: '#d05b5b', orange: '#d8894b', yellow: '#bb9a2f', green: '#57996a', blue: '#5687c5', purple: '#9670ba' };
+    el.tabsList.innerHTML = tabs.map(tab => {
+      const note = notes.find(item => item.id === tab.id);
+      if (!note) return '';
+      return `<div class="workspace-tab ${tab.id === activeId ? 'active' : ''} ${failedNoteSaves.has(tab.id) ? 'save-error' : ''}" data-tab-id="${escapeHtml(tab.id)}" draggable="true" style="--tab-color:${colors[note.tabColor] || (tab.id === activeId ? '#333' : 'transparent')}" role="tab" aria-selected="${tab.id === activeId}">
+        <button class="tab-select" type="button" title="${escapeHtml(note.title || 'Untitled')}${failedNoteSaves.has(tab.id) ? ' - 保存失败，请重试' : ''}">${tab.pinned ? '📌 ' : ''}${failedNoteSaves.has(tab.id) ? '● ' : ''}${escapeHtml(note.title || 'Untitled')}</button>
+        <button class="tab-menu" type="button" aria-label="标签操作 ${escapeHtml(note.title || 'Untitled')}" title="标签操作">⋯</button>
+        ${tab.pinned ? '' : `<button class="tab-close" type="button" aria-label="关闭 ${escapeHtml(note.title || 'Untitled')}">×</button>`}</div>`;
+    }).join('');
+    el.tabsList.querySelectorAll('.workspace-tab').forEach(item => {
+      const id = item.dataset.tabId;
+      item.querySelector('.tab-select').addEventListener('click', () => selectNote(id));
+      item.querySelector('.tab-close')?.addEventListener('click', () => closeTab(id));
+      item.addEventListener('dragstart', event => { draggingCollection = true; event.dataTransfer.setData('application/x-portable-tab', id); event.dataTransfer.effectAllowed = 'move'; });
+      item.addEventListener('dragend', () => { draggingCollection = false; renderList(); });
+      item.addEventListener('dragover', event => { if ([...event.dataTransfer.types].includes('application/x-portable-tab')) event.preventDefault(); });
+      item.addEventListener('drop', event => {
+        const sourceId = event.dataTransfer.getData('application/x-portable-tab');
+        const source = tabs.find(tab => tab.id === sourceId);
+        const target = tabs.find(tab => tab.id === id);
+        if (!source || !target || source === target || source.pinned !== target.pinned) return;
+        event.preventDefault();
+        const next = tabs.filter(tab => tab.id !== sourceId);
+        next.splice(next.findIndex(tab => tab.id === id) + (event.clientX > item.getBoundingClientRect().left + item.offsetWidth / 2 ? 1 : 0), 0, source);
+        tabs = next; draggingCollection = false; saveWorkspace(); renderTabs();
+      });
+      const menu = item.querySelector('.tab-menu');
+      menu.addEventListener('click', event => { event.stopPropagation(); showTabMenu(id, menu, colors); });
+      item.addEventListener('contextmenu', event => { event.preventDefault(); showTabMenu(id, menu, colors); });
+    });
+  }
+
+  async function closeTab(id) {
+    if (activeId === id && !await flushActive()) return;
+    captureTabView();
+    const index = tabs.findIndex(tab => tab.id === id);
+    if (index < 0) return;
+    tabs.splice(index, 1); delete tabViews[id];
+    if (activeId === id) activeId = tabs[Math.min(index, tabs.length - 1)]?.id || null;
+    closeTabMenu(); saveWorkspace(); renderList(); restoreTabView(activeId);
+  }
+
+  function showTabMenu(id, button, colors) {
+    closeTabMenu();
+    const tab = tabs.find(item => item.id === id);
+    if (!tab) return;
+    const menu = document.createElement('div');
+    menu.className = 'tab-menu-popover';
+    menu.innerHTML = `<button type="button" data-action="pin">${tab.pinned ? '取消固定标签' : '固定标签'}</button><button type="button" data-action="close">关闭标签</button><div class="tab-colors" aria-label="标签颜色"><button type="button" data-color="" aria-label="默认颜色" title="默认颜色"></button>${Object.entries(colors).map(([name, color]) => `<button type="button" data-color="${name}" style="--swatch:${color}" aria-label="${name}" title="${name}"></button>`).join('')}</div>`;
+    document.body.appendChild(menu);
+    const rect = button.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(rect.left, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 4)}px`;
+    menu.querySelector('[data-action="pin"]').onclick = () => {
+      tab.pinned = !tab.pinned;
+      tabs = [...tabs.filter(item => item.pinned), ...tabs.filter(item => !item.pinned)];
+      saveWorkspace(); renderTabs(); closeTabMenu();
+    };
+    menu.querySelector('[data-action="close"]').onclick = () => closeTab(id);
+    menu.querySelectorAll('[data-color]').forEach(swatch => swatch.onclick = async () => {
+      const note = notes.find(item => item.id === id);
+      if (!note) return;
+      if (activeId === id && !await flushActive()) return;
+      const oldColor = note.tabColor;
+      note.tabColor = swatch.dataset.color || null;
+      if (!await queueNoteSave(note)) {
+        note.tabColor = oldColor;
+        await queueNoteSave(note);
+        toast('颜色保存失败');
+        return;
+      }
+      renderTabs(); closeTabMenu();
+    });
+    menu.querySelector('button').focus();
+  }
+
+  function queueNoteSave(note) {
+    const version = (noteSaveVersions.get(note.id) || 0) + 1;
+    noteSaveVersions.set(note.id, version);
+    const snapshot = structuredClone(note);
+    snapshot.updatedAt = Date.now();
+    note.updatedAt = snapshot.updatedAt;
+    if (activeId === note.id) setSaveState('SAVING', 'saving');
+    saveChain = saveChain.then(async () => {
+      // An import or deletion may have replaced this object while the save was queued.
+      if (!notes.includes(note)) return true;
+      try {
+        await idbPut(snapshot);
+        failedNoteSaves.delete(note.id);
+        if (activeId === note.id && noteSaveVersions.get(note.id) === version && !saveTimer) { setSaveState('SAVED'); updateStats(); }
+        if (!draggingCollection) renderList();
+        return true;
+      } catch (error) {
+        console.error(error);
+        failedNoteSaves.add(note.id);
+        if (activeId === note.id) setSaveState('SAVE ERROR', 'error');
+        if (!draggingCollection) renderTabs();
+        toast(`“${note.title || '未命名'}”保存失败，请重试`);
+        return false;
+      }
+    });
+    return saveChain;
+  }
+
   async function persistActive({ immediate = false } = {}) {
     const note = getActive();
-    if (!note) return;
+    if (!note) return true;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (immediate) return queueNoteSave(note);
+    setSaveState('EDITING', 'saving');
+    saveTimer = setTimeout(() => { saveTimer = null; queueNoteSave(note); }, SAVE_DELAY);
+    return true;
+  }
 
-    if (saveTimer) clearTimeout(saveTimer);
-
-    const save = async () => {
-      const current = getActive();
-      if (!current) return;
-
-      current.updatedAt = Date.now();
-      setSaveState('SAVING', 'saving');
-
-      try {
-        await idbPut(current);
-        setSaveState('SAVED');
-        renderList();
-        updateStats();
-      } catch (err) {
-        console.error(err);
-        setSaveState('SAVE ERROR', 'error');
-        toast('保存失败：浏览器存储空间可能不足');
-      }
-    };
-
-    if (immediate) {
-      await save();
-    } else {
-      setSaveState('EDITING', 'saving');
-      saveTimer = setTimeout(save, SAVE_DELAY);
+  async function flushActive() {
+    const note = getActive();
+    if (!note) return true;
+    while (true) {
+      const revision = editRevision;
+      const currentSave = saveTimer ? persistActive({ immediate: true }) : saveChain;
+      await currentSave;
+      if (failedNoteSaves.has(note.id)) return false;
+      if (revision === editRevision && !saveTimer && currentSave === saveChain) return true;
     }
   }
 
   async function createNote({ format = 'md', collectionId = activeCollectionId !== 'all' ? activeCollectionId || null : null } = {}) {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
-    const now = Date.now();
-    const note = createEmptyNote({
-      id: uid(),
-      now,
-      title: defaultNoteTitle(new Date(now)),
-      format,
-      collectionId
-    });
-
-    notes.push(note);
-    activeId = note.id;
-    syncActiveCollectionContext(note);
-
+    if (creatingNote) return;
+    creatingNote = true;
+    el.titleInput.disabled = true;
+    el.editorText.disabled = true;
     try {
+      if (!await flushActive()) return;
+      const now = Date.now();
+      const note = createEmptyNote({ id: uid(), now, title: defaultNoteTitle(new Date(now)), format, collectionId });
       await idbPut(note); // 新建瞬间入库，即便不输入也不会丢
+      captureTabView();
+      notes.push(note);
+      openTab(note.id);
+      viewMode = 'edit';
       renderList();
       renderEditor();
       setSaveState('SAVED');
@@ -543,23 +742,30 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     } catch (err) {
       console.error(err);
       toast('新建失败');
+    } finally {
+      creatingNote = false;
+      el.titleInput.disabled = !getActive();
+      el.editorText.disabled = !getActive();
     }
   }
 
-  async function selectNote(id) {
+  function selectNote(id) {
+    const operation = navigationChain.then(() => selectNoteNow(id));
+    navigationChain = operation.catch(error => { console.error(error); return false; });
+    return operation;
+  }
+
+  async function selectNoteNow(id) {
     const target = notes.find(note => note.id === id);
-    if (!target) return;
-    syncActiveCollectionContext(target);
-    if (id === activeId) return;
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
-    activeId = id;
+    if (!target) return false;
+    if (id === activeId) return true;
+    if (!await flushActive()) return false;
+    captureTabView();
+    openTab(id);
     renderList();
-    renderEditor();
-    setSaveState('READY');
+    restoreTabView(id);
+    setSaveState(failedNoteSaves.has(id) ? 'SAVE ERROR' : 'READY', failedNoteSaves.has(id) ? 'error' : '');
+    return true;
   }
 
   async function roamRandomNote() {
@@ -569,7 +775,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       return;
     }
     const target = candidates[Math.floor(Math.random() * candidates.length)];
-    await selectNote(target.id);
+    if (!await selectNote(target.id)) return;
+    activeCollectionId = target.collectionId || '';
+    el.searchInput.value = '';
+    filter = 'all';
+    $$('.filter-btn').forEach(button => button.classList.toggle('active', button.dataset.filter === 'all'));
+    renderList();
     toast('RANDOM NOTE');
   }
 
@@ -578,8 +789,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     if (!note) return;
     note.pinned = !note.pinned;
     updatePinState();
-    await persistActive({ immediate: true });
-    toast(note.pinned ? 'PINNED' : 'UNPINNED');
+    if (await persistActive({ immediate: true })) toast(note.pinned ? 'PINNED' : 'UNPINNED');
   }
 
   async function removeImage(imageId) {
@@ -619,6 +829,10 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       try {
         const data = await fileToDataURL(file);
+        if (!notes.includes(note)) {
+          toast('原文档已删除或被导入覆盖，图片未添加');
+          return;
+        }
         note.images ||= [];
         note.images.push({
           id: uid(),
@@ -635,10 +849,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     }
 
     if (added) {
-      renderImages();
-      updateStats();
-      await persistActive({ immediate: true });
-      toast(`${added} IMAGE${added > 1 ? 'S' : ''} ADDED`);
+      if (getActive() === note) { renderImages(); updateStats(); }
+      if (await queueNoteSave(note)) toast(`${added} IMAGE${added > 1 ? 'S' : ''} ADDED`);
     } else {
       setSaveState('READY');
     }
@@ -647,21 +859,22 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function deleteActive() {
     const note = getActive();
     if (!note) return;
+    if (!await flushActive()) return;
 
     const id = note.id;
     try {
       await idbDelete(id);
+      failedNoteSaves.delete(id);
+      noteSaveVersions.delete(id);
       notes = notes.filter(n => n.id !== id);
-      activeId = sortNotes(notes)[0]?.id || null;
-      syncActiveCollectionContext();
+      const index = tabs.findIndex(tab => tab.id === id);
+      tabs = tabs.filter(tab => tab.id !== id);
+      delete tabViews[id];
+      activeId = tabs[Math.min(Math.max(index, 0), tabs.length - 1)]?.id || null;
+      saveWorkspace();
       el.deleteModal.classList.remove('show');
-
-      if (!activeId) {
-        await createNote();
-      } else {
-        renderList();
-        renderEditor();
-      }
+      renderList();
+      restoreTabView(activeId);
 
       toast('NOTE DELETED');
     } catch (err) {
@@ -672,11 +885,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   async function importTextFile(file) {
     if (!file) return;
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
+    if (!await flushActive()) return;
     try {
       const imported = await parseTextFile(file);
       const now = Date.now();
@@ -689,9 +898,9 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         updatedAt: now
       });
       await idbPut(note);
+      captureTabView();
       notes.push(note);
-      activeId = note.id;
-      syncActiveCollectionContext(note);
+      openTab(note.id);
       viewMode = 'edit';
       renderList();
       renderEditor();
@@ -811,6 +1020,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         title: title.trim() ? title : defaultNoteTitle(new Date(note.createdAt || Date.now())),
         content,
         format: note.format,
+        tabColor: note.tabColor,
         collectionId: collectionIdMap.get(note.collectionId) || null,
         pinned: !!note.pinned,
         images: images.filter(img => img && typeof img.data === 'string' && img.data.startsWith('data:image/') && img.data.length <= MAX_IMAGE_DATA_URL_LENGTH),
@@ -823,22 +1033,21 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   async function importBackup(imported) {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
+    if (!await flushActive()) return;
     const collectionMap = new Map(collections.map(collection => [collection.id, collection]));
     const collectionByName = new Map(collections.map(collection => [collection.name.toLocaleLowerCase(), collection]));
     const importedCollectionRemap = new Map();
-    imported.collections.forEach(collection => {
+    let nextOrder = collections.reduce((max, item) => Math.max(max, item.sortOrder ?? -1), -1) + 1;
+    sortCollections(imported.collections).forEach(collection => {
       const sameName = collectionByName.get(collection.name.toLocaleLowerCase());
       if (sameName && sameName.id !== collection.id) {
         importedCollectionRemap.set(collection.id, sameName.id);
         return;
       }
-      collectionMap.set(collection.id, collection);
-      collectionByName.set(collection.name.toLocaleLowerCase(), collection);
+      const existing = collectionMap.get(collection.id);
+      const merged = { ...collection, sortOrder: existing?.sortOrder ?? nextOrder++ };
+      collectionMap.set(collection.id, merged);
+      collectionByName.set(collection.name.toLocaleLowerCase(), merged);
     });
     const mergedCollections = Array.from(collectionMap.values());
     const noteMap = new Map(notes.map(note => [note.id, note]));
@@ -865,8 +1074,10 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       collections = mergedCollections;
       notes = mergedNotes;
-      activeId = sortNotes(notes)[0]?.id || null;
-      syncActiveCollectionContext();
+      imported.notes.forEach(note => { failedNoteSaves.delete(note.id); noteSaveVersions.delete(note.id); });
+      if (!activeId && notes.length) openTab(sortNotes(notes)[0].id);
+      tabs = tabs.filter(tab => notes.some(note => note.id === tab.id));
+      saveWorkspace();
       el.importModal.classList.remove('show');
       pendingImport = null;
 
@@ -913,6 +1124,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     const collection = normalizeCollection({
       id: existing?.id || uid().replace(/^note-/, 'collection-'),
       name,
+      sortOrder: existing?.sortOrder ?? collections.reduce((max, item) => Math.max(max, item.sortOrder ?? -1), -1) + 1,
       createdAt: existing?.createdAt || now,
       updatedAt: now
     });
@@ -921,9 +1133,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       await idbPutCollection(collection);
       if (existing) Object.assign(existing, collection);
       else collections.push(collection);
-      expandedCollectionIds.add(collection.id);
       activeCollectionId = collection.id;
-      saveExpandedCollections();
       closeCollectionDialog();
       renderList();
       renderEditor();
@@ -938,27 +1148,26 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     const note = notes.find(item => item.id === noteId);
     if (!note) return;
     const targetId = resolveCollectionId(collectionId, collections);
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
-    const movedNote = { ...note, collectionId: targetId, updatedAt: Date.now() };
-    try {
-      await idbPut(movedNote);
-      Object.assign(note, movedNote);
-      activeCollectionId = targetId || '';
-      if (targetId) expandedCollectionIds.add(targetId);
-      saveExpandedCollections();
+    if (!await flushActive()) return;
+    if (!notes.includes(note)) return;
+    const previousId = note.collectionId;
+    note.collectionId = targetId;
+    const saved = await queueNoteSave(note);
+    if (!notes.includes(note)) return;
+    if (!saved) {
+      note.collectionId = previousId;
+      // A later edit might already be queued with the provisional collection.
+      // Queue a rollback after it, retaining the latest text and attachments.
+      await queueNoteSave(note);
+      if (getActive() === note) el.moveCollectionSelect.value = previousId || '';
       renderList();
-      renderEditor();
-      toast('NOTE MOVED');
-    } catch (error) {
-      console.error(error);
-      renderList();
-      renderEditor();
       toast('移动失败');
+      return;
     }
+    if (activeCollectionId !== 'all') activeCollectionId = targetId || '';
+    if (getActive() === note) el.moveCollectionSelect.value = targetId || '';
+    renderList();
+    toast('NOTE MOVED');
   }
 
   function openCollectionDelete(collectionId) {
@@ -978,20 +1187,14 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function deleteCollection() {
     const collectionId = pendingCollectionDeleteId;
     if (!collectionId) return;
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      await persistActive({ immediate: true });
-    }
+    if (!await flushActive()) return;
     const affected = notes.filter(note => note.collectionId === collectionId);
     try {
       await idbDeleteCollectionAndUnassignNotes(collectionId);
       const now = Date.now();
       affected.forEach(note => { note.collectionId = null; note.updatedAt = now; });
       collections = collections.filter(collection => collection.id !== collectionId);
-      expandedCollectionIds.delete(collectionId);
-      activeCollectionId = '';
-      saveExpandedCollections();
+      if (activeCollectionId === collectionId) activeCollectionId = '';
       closeCollectionDelete();
       renderList();
       renderEditor();
@@ -1067,6 +1270,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     });
     document.addEventListener('click', event => {
       if (!event.target.closest('.new-note-controls')) setNewNoteMenu(false);
+      if (!event.target.closest('.tab-menu-popover, .tab-menu')) closeTabMenu();
     });
     el.addCollectionBtn.addEventListener('click', () => openCollectionDialog());
     el.cancelCollectionBtn.addEventListener('click', closeCollectionDialog);
@@ -1081,6 +1285,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.cancelCollectionDeleteBtn.addEventListener('click', closeCollectionDelete);
     el.confirmCollectionDeleteBtn.addEventListener('click', deleteCollection);
     el.menuBtn.addEventListener('click', openSidebar);
+    el.collectionsBackBtn.addEventListener('click', () => { el.sidebar.dataset.pane = 'collections'; });
     el.mobileBackdrop.addEventListener('click', closeSidebar);
     el.editModeBtn.addEventListener('click', () => setViewMode('edit'));
     el.previewModeBtn.addEventListener('click', () => setViewMode('preview'));
@@ -1116,13 +1321,19 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       const note = getActive();
       if (!note) return;
       note.title = el.titleInput.value;
+      editRevision++;
+      renderTabs();
       persistActive();
     });
+
+    el.editorText.addEventListener('scroll', () => { captureTabView(); saveWorkspace(); });
+    el.markdownPreview.addEventListener('scroll', () => { captureTabView(); saveWorkspace(); });
 
     el.editorText.addEventListener('input', () => {
       const note = getActive();
       if (!note) return;
       note.content = el.editorText.value;
+      editRevision++;
       updateStats();
       if (viewMode === 'preview') schedulePreview();
       persistActive();
@@ -1239,8 +1450,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        await persistActive({ immediate: true });
-        toast('SAVED');
+        if (await persistActive({ immediate: true })) toast('SAVED');
       }
 
       if (e.key === 'F2') {
@@ -1249,6 +1459,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       }
 
       if (e.key === 'Escape') {
+        closeTabMenu();
         resetImageDrag();
         setNewNoteMenu(false);
         closeCollectionDialog();
@@ -1263,12 +1474,15 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     // 切出页面时立即落盘未完成的编辑。
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        captureTabView(); saveWorkspace();
         resetImageDrag();
         if (getActive()) persistActive({ immediate: true });
       }
     });
 
-    window.addEventListener('beforeunload', () => {
+    window.addEventListener('beforeunload', event => {
+      captureTabView(); saveWorkspace();
+      if (failedNoteSaves.size) { event.preventDefault(); event.returnValue = ''; }
       const note = getActive();
       if (note && db) {
         try {
@@ -1308,25 +1522,38 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     setupPWA();
     try {
       db = await openDB();
-      collections = (await idbGetAllCollections()).map(normalizeCollection).filter(collection => collection.id && collection.name);
+      collections = await idbGetAllCollections();
       notes = (await idbGetAll()).map(note => {
         const normalized = normalizeNote(note);
         normalized.collectionId = resolveCollectionId(normalized.collectionId, collections);
         return normalized;
       });
-      try {
-        const saved = JSON.parse(localStorage.getItem('portable-notes-expanded-collections-v1') || '[]');
-        expandedCollectionIds = new Set(Array.isArray(saved) ? saved.filter(id => resolveCollectionId(id, collections)) : []);
-      } catch {
-        expandedCollectionIds = new Set();
-      }
       bindEvents();
 
-      if (!notes.length) {
+      let restored = false;
+      try {
+        const raw = localStorage.getItem(WORKSPACE_KEY);
+        if (raw !== null) {
+          const workspace = JSON.parse(raw);
+          const seen = new Set();
+          tabs = (Array.isArray(workspace.tabs) ? workspace.tabs : []).filter(tab => {
+            if (!tab || typeof tab.id !== 'string' || seen.has(tab.id) || !notes.some(note => note.id === tab.id)) return false;
+            seen.add(tab.id); return true;
+          }).map(tab => ({ id: tab.id, pinned: tab.pinned === true }));
+          tabs = [...tabs.filter(tab => tab.pinned), ...tabs.filter(tab => !tab.pinned)];
+          tabViews = workspace.views && typeof workspace.views === 'object' && !Array.isArray(workspace.views) ? Object.assign(Object.create(null), workspace.views) : Object.create(null);
+          activeId = tabs.some(tab => tab.id === workspace.activeId) ? workspace.activeId : tabs[0]?.id || null;
+          restored = true;
+        }
+      } catch (error) { console.error(error); }
+      if (!notes.length && !restored) {
         await createNote();
+      } else if (restored) {
+        renderList();
+        restoreTabView(activeId);
+        setSaveState('READY');
       } else {
-        activeId = sortNotes(notes)[0].id;
-        syncActiveCollectionContext();
+        openTab(sortNotes(notes)[0].id);
         renderList();
         renderEditor();
         setSaveState('READY');

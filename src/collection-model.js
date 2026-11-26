@@ -8,6 +8,7 @@ export function normalizeCollection(input = {}) {
   return {
     id: typeof input.id === 'string' && input.id ? input.id : '',
     name: normalizeCollectionName(input.name),
+    sortOrder: Number.isSafeInteger(input.sortOrder) && input.sortOrder >= 0 ? input.sortOrder : null,
     createdAt,
     updatedAt: Number(input.updatedAt) || createdAt
   };
@@ -23,10 +24,11 @@ export function isCollectionNameAvailable(collections, name, excludeId = null) {
 }
 
 export function sortCollections(collections) {
-  return [...collections].sort((a, b) => a.name.localeCompare(b.name, undefined, {
-    numeric: true,
-    sensitivity: 'base'
-  }));
+  return [...collections].sort((a, b) => {
+    const aOrder = Number.isSafeInteger(a.sortOrder) && a.sortOrder >= 0 ? a.sortOrder : Infinity;
+    const bOrder = Number.isSafeInteger(b.sortOrder) && b.sortOrder >= 0 ? b.sortOrder : Infinity;
+    return aOrder - bOrder || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id);
+  });
 }
 
 export function resolveCollectionId(collectionId, collections) {

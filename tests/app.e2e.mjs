@@ -69,7 +69,7 @@ test('新建按钮默认创建 Markdown 且菜单可以创建 TXT', async () => 
   });
 });
 
-test('集合支持创建、展开、重命名、移动笔记和无损删除', async () => {
+test('集合支持创建、查看、重命名、移动笔记和无损删除', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#addCollectionBtn').click();
     await page.locator('#collectionNameInput').fill('Work');
@@ -82,7 +82,7 @@ test('集合支持创建、展开、重命名、移动笔记和无损删除', as
     await page.locator('#newBtn').click();
     await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
       .find(row => row.textContent.includes('Work'))?.querySelector('.collection-count')?.textContent === '1');
-    assert.equal(await work.locator('.note-item').count(), 1);
+    assert.equal(await page.locator('#noteList .note-item').count(), 1);
 
     await work.locator('.collection-rename').click();
     await page.locator('#collectionNameInput').fill('Projects');
@@ -100,11 +100,11 @@ test('集合支持创建、展开、重命名、移动笔记和无损删除', as
     await projects.locator('.collection-delete').click();
     await page.locator('#confirmCollectionDeleteBtn').click();
     await projects.waitFor({ state: 'detached' });
-    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 2);
+    assert.equal(await page.locator('.uncategorized-row .collection-count').textContent(), '2');
 
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await page.locator('.collection-row', { hasText: 'Projects' }).count(), 0);
-    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 2);
+    assert.equal(await page.locator('.uncategorized-row .collection-count').textContent(), '2');
   });
 });
 
@@ -119,7 +119,8 @@ test('选择集合内笔记后新建会沿用该集合', async () => {
 
     await page.reload({ waitUntil: 'networkidle' });
     const collection = page.locator('.collection-row', { hasText: 'Context' });
-    await collection.locator('.note-item').click();
+    await collection.locator('.collection-toggle').click();
+    await page.locator('#noteList .note-item').click();
     await page.locator('#newBtn').click();
     await page.waitForFunction(() => [...document.querySelectorAll('.collection-row')]
       .find(row => row.textContent.includes('Context'))?.querySelector('.collection-count')?.textContent === '2');
@@ -186,7 +187,8 @@ test('备份中的保留集合 ID 会安全重映射', async () => {
     const collection = page.locator('.collection-row', { hasText: 'Hidden' });
     await collection.waitFor();
     assert.notEqual(await collection.getAttribute('data-collection-id'), 'all');
-    assert.equal(await collection.locator('.note-item', { hasText: 'Reserved note' }).count(), 1);
+    await collection.locator('.collection-toggle').click();
+    assert.equal(await page.locator('#noteList .note-item', { hasText: 'Reserved note' }).count(), 1);
   });
 });
 
@@ -195,7 +197,8 @@ test('移动笔记写入失败时回滚内存和选择器', async () => {
     await page.locator('#addCollectionBtn').click();
     await page.locator('#collectionNameInput').fill('Failure target');
     await page.locator('#saveCollectionBtn').click();
-    await page.locator('.uncategorized-row .note-item').click();
+    await page.locator('.uncategorized-row .collection-toggle').click();
+    await page.locator('#noteList .note-item').click();
 
     await page.evaluate(() => {
       const originalPut = IDBObjectStore.prototype.put;
@@ -207,7 +210,7 @@ test('移动笔记写入失败时回滚内存和选择器', async () => {
     await page.locator('#moveCollectionSelect').selectOption({ label: 'Failure target' });
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent === '移动失败');
     assert.equal(await page.locator('#moveCollectionSelect').inputValue(), '');
-    assert.equal(await page.locator('.uncategorized-row .note-item').count(), 1);
+    assert.equal(await page.locator('#noteList .note-item').count(), 1);
   });
 });
 
@@ -242,7 +245,8 @@ test('IndexedDB v1 升级到 v2 后旧笔记无损进入未分类', async () => 
     });
 
     await page.goto(URL, { waitUntil: 'networkidle' });
-    const legacy = page.locator('.uncategorized-row .note-item', { hasText: 'Legacy V1' });
+    await page.locator('.uncategorized-row .collection-toggle').click();
+    const legacy = page.locator('#noteList .note-item', { hasText: 'Legacy V1' });
     await legacy.waitFor();
     await legacy.click();
     assert.equal(await page.locator('#editorText').inputValue(), 'preserved');
@@ -290,11 +294,13 @@ test('v4 备份导入后恢复集合和笔记归属', async () => {
     await page.locator('#confirmImportBtn').click();
     const collection = page.locator('.collection-row', { hasText: 'Imported Collection' });
     await collection.waitFor();
-    assert.equal(await collection.locator('.note-item', { hasText: 'Imported Note' }).count(), 1);
+    await collection.locator('.collection-toggle').click();
+    assert.equal(await page.locator('#noteList .note-item', { hasText: 'Imported Note' }).count(), 1);
 
     await page.reload({ waitUntil: 'networkidle' });
     const restored = page.locator('.collection-row', { hasText: 'Imported Collection' });
-    assert.equal(await restored.locator('.note-item', { hasText: 'Imported Note' }).count(), 1);
+    await restored.locator('.collection-toggle').click();
+    assert.equal(await page.locator('#noteList .note-item', { hasText: 'Imported Note' }).count(), 1);
   });
 });
 
@@ -312,7 +318,8 @@ test('v3 备份仍可导入并归入未分类', async () => {
       name: 'v3-backup.json', mimeType: 'application/json', buffer: Buffer.from(payload)
     });
     await page.locator('#confirmImportBtn').click();
-    const legacy = page.locator('.uncategorized-row .note-item', { hasText: 'Legacy V3' });
+    await page.locator('.uncategorized-row .collection-toggle').click();
+    const legacy = page.locator('#noteList .note-item', { hasText: 'Legacy V3' });
     await legacy.waitFor();
     assert.equal(await legacy.count(), 1);
   });
@@ -353,7 +360,8 @@ test('导入同名集合时合并到本地集合', async () => {
     await page.locator('.note-item', { hasText: 'Merged note' }).waitFor();
     const matching = page.locator('.collection-row').filter({ hasText: /Same Name/i });
     assert.equal(await matching.count(), 1);
-    assert.equal(await matching.locator('.note-item', { hasText: 'Merged note' }).count(), 1);
+    await matching.locator('.collection-toggle').click();
+    assert.equal(await page.locator('#noteList .note-item', { hasText: 'Merged note' }).count(), 1);
   });
 });
 
@@ -389,7 +397,7 @@ test('恶意 JSON 备份不能注入事件属性', async () => {
       buffer: Buffer.from(payload)
     });
     await page.locator('#confirmImportBtn').click();
-    await page.waitForFunction(() => document.querySelector('.note-item')?.textContent.includes('Imported'));
+    await page.waitForFunction(() => [...document.querySelectorAll('.note-item')].some(item => item.textContent.includes('Imported')));
     assert.equal(await page.locator('[onclick]').count(), 0);
     assert.equal(await page.evaluate(() => window.pwned), undefined);
   });
@@ -462,7 +470,7 @@ test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () =
   try {
     await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
       const requestUrl = new globalThis.URL(route.request().url());
-      if (requestUrl.searchParams.get('v') === '5') {
+      if (requestUrl.searchParams.get('v') === '6') {
         await route.continue();
         return;
       }
@@ -522,12 +530,15 @@ test('长内容只滚动编辑区且首尾均可完整访问', async () => {
       const max = element.scrollHeight;
       element.scrollTop = 0;
       const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
+      const tabs = document.querySelector('.tabs-bar').getBoundingClientRect();
       const app = document.querySelector('.app');
       const editorMain = document.querySelector('#editorMain');
       return {
         reachesBottom: Math.abs(bottom - max) <= 1,
         rootScrollTop: document.scrollingElement.scrollTop,
         toolbarTop: toolbar.top,
+        tabsTop: tabs.top,
+        tabsBottom: tabs.bottom,
         toolbarVisible: toolbar.bottom > 0,
         appPosition: getComputedStyle(app).position,
         appBottom: app.getBoundingClientRect().bottom,
@@ -537,7 +548,8 @@ test('长内容只滚动编辑区且首尾均可完整访问', async () => {
     });
     assert.equal(result.reachesBottom, true);
     assert.equal(result.rootScrollTop, 0);
-    assert.equal(result.toolbarTop, 0);
+    assert.equal(result.tabsTop, 0);
+    assert.equal(result.toolbarTop, result.tabsBottom);
     assert.equal(result.toolbarVisible, true);
     assert.equal(result.appPosition, 'fixed');
     assert.equal(result.appBottom, result.viewportHeight);

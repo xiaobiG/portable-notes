@@ -65,7 +65,7 @@ test('旧版 Service Worker 更新后保留笔记并可离线重载', async () =
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await page.waitForFunction(async () => {
       const names = await caches.keys();
-      return names.includes('portable-notes-v14') && !names.includes('portable-notes-v13');
+      return names.includes('portable-notes-v15') && !names.includes('portable-notes-v13');
     });
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');

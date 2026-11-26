@@ -21,7 +21,7 @@ test('Pages 产物包含顶层入口和 PWA 文件', async () => {
   }
   const index = await fs.readFile(path.join(DIST, 'index.html'), 'utf8');
   assert.match(index, /<title>Portable Notes<\/title>/);
-  assert.match(index, /portable-notes-core\.js\?v=5/);
+  assert.match(index, /portable-notes-core\.js\?v=6/);
 });
 
 test('Pages 产物不包含开发和本地服务文件', async () => {

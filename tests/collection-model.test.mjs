@@ -18,6 +18,7 @@ test('集合归一化会生成稳定的数据结构', () => {
   assert.deepEqual(normalizeCollection({ id: 'c1', name: ' Work ', createdAt: 10, updatedAt: 20 }), {
     id: 'c1',
     name: 'Work',
+    sortOrder: null,
     createdAt: 10,
     updatedAt: 20
   });
@@ -37,6 +38,16 @@ test('集合按名称进行自然排序', () => {
     { id: 'c3', name: 'Archive' }
   ]);
   assert.deepEqual(sorted.map(collection => collection.id), ['c3', 'c1', 'c2']);
+});
+
+test('手动顺序优先，旧集合与异常顺序按名称稳定回退', () => {
+  const sorted = sortCollections([
+    { id: 'a', name: 'Archive' },
+    { id: 'b', name: 'Beta', sortOrder: 0 },
+    { id: 'c', name: 'Charlie', sortOrder: 1 },
+    { id: 'd', name: 'Delta', sortOrder: -1 }
+  ]);
+  assert.deepEqual(sorted.map(item => item.id), ['b', 'c', 'a', 'd']);
 });
 
 test('不存在的集合引用回退到未分类', () => {

@@ -62,7 +62,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     const group = page.locator('.collection-row', { hasText: 'Migration' });
     await group.waitFor();
     const toggle = group.locator('.collection-toggle');
-    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await toggle.click();
     const item = page.locator('.note-item', { hasText: 'Offline transfer' });
     await item.waitFor();
     await item.click();
@@ -103,8 +103,8 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     const restoredGroup = restored.locator('.collection-row', { hasText: 'Migration' });
     await restoredGroup.waitFor();
     const restoredToggle = restoredGroup.locator('.collection-toggle');
-    if (await restoredToggle.getAttribute('aria-expanded') === 'false') await restoredToggle.click();
-    await restoredGroup.locator('.note-item', { hasText: 'Offline transfer' }).click();
+    await restoredToggle.click();
+    await restored.locator('#noteList .note-item', { hasText: 'Offline transfer' }).click();
     assert.equal(await restored.locator('#editorText').inputValue(), '# Offline\n\n$E=mc^2$');
     assert.equal(await restored.locator('#imageGrid img').count(), 1);
     await destination.close();

@@ -15,12 +15,22 @@
 
 <body>
 <div class="app">
-  <aside class="sidebar" id="sidebar">
-    <div class="brand">
-      <div class="brand-left">
-        <span class="mark" aria-hidden="true"></span>
-        <div class="brand-title">PORTABLE_NOTES</div>
-      </div>
+  <aside class="sidebar" id="sidebar" data-pane="collections">
+    <section class="collection-panel" aria-label="集合">
+      <div class="brand"><div class="brand-left"><span class="mark" aria-hidden="true"></span><div class="brand-title">PORTABLE_NOTES</div></div></div>
+    <div class="collections-head">
+      <span>COLLECTIONS</span>
+      <button class="icon-btn" id="addCollectionBtn" type="button" title="创建集合" aria-label="创建集合">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+    <div class="collection-list" id="collectionList"></div>
+    <div class="sidebar-footer">
+      <span id="dbInfo">LOCAL / INDEXEDDB</span>
+      <span id="noteCount">0 NOTES</span>
+    </div>    </section>
+    <section class="documents-panel" aria-label="文档列表">
+      <div class="documents-head"><button class="icon-btn mobile-back" id="collectionsBackBtn" type="button" aria-label="返回集合">‹</button><strong id="documentListTitle">ALL NOTES</strong>
       <div class="new-note-controls">
         <button class="icon-btn" id="newBtn" title="新建 Markdown 笔记 Ctrl/Cmd+N" aria-label="新建 Markdown 笔记">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
@@ -32,9 +42,7 @@
           <button class="new-note-option" id="newMdBtn" role="menuitem" type="button">NEW MARKDOWN</button>
           <button class="new-note-option" id="newTxtBtn" role="menuitem" type="button">NEW TEXT</button>
         </div>
-      </div>
-    </div>
-
+      </div>      </div>
     <div class="search-wrap">
       <input class="search" id="searchInput" placeholder="SEARCH NOTES..." autocomplete="off" />
     </div>
@@ -45,21 +53,12 @@
       <button class="filter-btn" data-filter="images">IMAGES</button>
     </div>
 
-    <div class="collections-head">
-      <span>COLLECTIONS</span>
-      <button class="icon-btn" id="addCollectionBtn" type="button" title="创建集合" aria-label="创建集合">
-        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
-      </button>
-    </div>
-    <div class="note-list" id="noteList"></div>
-
-    <div class="sidebar-footer">
-      <span id="dbInfo">LOCAL / INDEXEDDB</span>
-      <span id="noteCount">0 NOTES</span>
-    </div>
+      <div class="documents-caption" id="documentListCount">NOTES</div>
+      <div class="note-list" id="noteList"></div>
+    </section>
   </aside>
-
   <main class="editor" id="editor">
+    <div class="tabs-bar"><div class="tabs-list" id="tabsList" role="tablist" aria-label="已打开文档"></div></div>
     <div class="toolbar">
       <button class="icon-btn menu-mobile" id="menuBtn" title="打开笔记列表" aria-label="打开笔记列表">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -144,9 +143,8 @@
       </div>
     </div>
   </main>
+  <div class="mobile-backdrop" id="mobileBackdrop"></div>
 </div>
-
-<div class="mobile-backdrop" id="mobileBackdrop"></div>
 
 <div class="modal" id="deleteModal">
   <div class="dialog">
@@ -204,7 +202,7 @@
 <script src="assets/vendor/marked.js"></script>
 <script src="assets/vendor/purify.min.js"></script>
 <script src="assets/vendor/katex.min.js"></script>
-<script src="assets/vendor/portable-notes-core.js?v=5"></script>
+<script src="assets/vendor/portable-notes-core.js?v=6"></script>
 <!-- APP_SCRIPT -->
 </body>
 </html>

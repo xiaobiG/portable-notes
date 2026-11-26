@@ -22,6 +22,7 @@ Portable Notes 是本地优先的浏览器笔记工具，支持 Markdown/TXT、�
 ## 数据与使用边界
 
 - 浏览器 IndexedDB 的 `portable-notes-db`（版本 2）使用 `notes` 和 `collections` 两个 object store。编辑使用延迟保存；删除集合时在一个事务内解除笔记引用并删除集合。
+- 标签颜色保存在笔记数据中并随 JSON 备份；打开标签及固定顺序等工作区状态保存在当前 Origin 的 localStorage 中，不随备份迁移。集合顺序保存在集合数据中。
 - 笔记内容和图片存于浏览器，不会写回 HTML。Pages、localhost、不同端口和本地文件可能使用不同的数据范围；用 JSON 备份迁移并核对内容，不应假设自动同步。
 - Pages 的 Service Worker 对导航优先使用网络，失败回退缓存；同源资源优先使用缓存。更新资源时应考虑缓存版本与旧客户端升级。
 

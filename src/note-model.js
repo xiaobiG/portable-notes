@@ -1,4 +1,5 @@
 const VALID_FORMATS = new Set(['md', 'txt']);
+const TAB_COLORS = new Set(['red', 'orange', 'yellow', 'green', 'blue', 'purple']);
 
 export function normalizeNote(input = {}) {
   const now = Date.now();
@@ -8,6 +9,7 @@ export function normalizeNote(input = {}) {
     content: typeof input.content === 'string' ? input.content : '',
     format: VALID_FORMATS.has(input.format) ? input.format : 'md',
     collectionId: typeof input.collectionId === 'string' && input.collectionId ? input.collectionId : null,
+    tabColor: TAB_COLORS.has(input.tabColor) ? input.tabColor : null,
     pinned: Boolean(input.pinned),
     images: Array.isArray(input.images) ? input.images : [],
     createdAt: Number(input.createdAt) || now,
