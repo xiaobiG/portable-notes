@@ -31,31 +31,19 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-
       - name: Install dependencies
         run: npm ci
-
-      - name: Start test server
-        shell: bash
-        run: |
-          python start_notes.py --no-browser > portable-notes-server.log 2>&1 &
-          for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:8765/portable-notes.html > /dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          cat portable-notes-server.log
-          exit 1
 
       - name: Build and run all tests
         env:
           CHROME_PATH: /usr/bin/google-chrome
         run: npm run test:all
+
+      - name: Upload standalone HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-notes-standalone
+          path: dist/standalone/portable-notes.html
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -63,7 +51,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
-          path: dist
+          path: dist/pages
 
       - name: Deploy Pages
         id: deployment

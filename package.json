@@ -4,13 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:core": "node scripts/build-browser-core.mjs",
     "build": "node scripts/build-pages.mjs",
     "test": "node --test tests/collection-model.test.mjs tests/file-io.test.mjs tests/markdown.test.mjs tests/note-model.test.mjs",
     "test:dist": "node --test tests/pages-build.test.mjs",
     "test:e2e": "node --test tests/*.e2e.mjs",
-    "test:all": "npm run build && npm test && npm run test:dist && python -m unittest tests/test_server.py -v && npm run test:e2e",
-    "serve": "python start_notes.py --no-browser"
+    "test:all": "npm run build && npm test && npm run test:dist && npm run test:e2e"
   },
   "dependencies": {
     "dompurify": "3.4.14",

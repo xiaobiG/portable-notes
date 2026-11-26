@@ -1,10 +1,11 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
+import { startTestServer } from './helpers/http-server.mjs';
 
 const CHROME = [
   process.env.CHROME_PATH,
@@ -17,7 +18,10 @@ const CHROME = [
 ].filter(Boolean).find(candidate => fsSync.existsSync(candidate));
 
 if (!CHROME) throw new Error('找不到 Chrome/Chromium；可通过 CHROME_PATH 指定浏览器路径');
-const URL = 'http://127.0.0.1:8765/portable-notes.html';
+let server;
+let URL;
+before(async () => { server = await startTestServer('dist/pages'); URL = `${server.origin}/portable-notes.html`; });
+after(async () => { if (server) await server.close(); });
 
 async function withPage(run) {
   const browser = await chromium.launch({ executablePath: CHROME, headless: true });
@@ -214,7 +218,7 @@ test('IndexedDB v1 升级到 v2 后旧笔记无损进入未分类', async () => 
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   try {
-    await page.goto('http://127.0.0.1:8765/assets/vendor/marked.js');
+    await page.goto(`${server.origin}/assets/vendor/marked.js`);
     await page.evaluate(async () => {
       await new Promise((resolve, reject) => {
         const request = indexedDB.open('portable-notes-db', 1);
@@ -442,7 +446,7 @@ test('直接打开 HTML 仍可进入基础编辑模式', async () => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    const fileUrl = pathToFileURL(path.resolve('portable-notes.html')).href;
+    const fileUrl = pathToFileURL(path.resolve('dist/standalone/portable-notes.html')).href;
     await page.goto(fileUrl, { waitUntil: 'load' });
     await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'MD');
     assert.match(await page.locator('#dbInfo').textContent(), /NO PWA/);
@@ -458,7 +462,7 @@ test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () =
   try {
     await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
       const requestUrl = new globalThis.URL(route.request().url());
-      if (requestUrl.searchParams.get('v') === '4') {
+      if (requestUrl.searchParams.get('v') === '5') {
         await route.continue();
         return;
       }
@@ -493,7 +497,13 @@ test('移动端工具栏保留可用的标题输入宽度', async () => {
     assert.equal(collectionGridArea, 'collection');
     assert.equal(await page.locator('#moveCollectionSelect').isVisible(), true);
     assert.equal(await page.locator('#openTextBtn').isVisible(), true);
-    assert.equal(await page.locator('#previewModeBtn').isVisible(), true);
+    const preview = page.locator('#previewModeBtn');
+    assert.equal(await preview.isVisible(), true);
+    const buttonBounds = await preview.boundingBox();
+    const switchBounds = await page.locator('.mode-switch').boundingBox();
+    assert.ok(buttonBounds.x >= switchBounds.x && buttonBounds.x + buttonBounds.width <= switchBounds.x + switchBounds.width);
+    await preview.click();
+    assert.equal(await page.locator('#markdownPreview').isVisible(), true);
   } finally {
     await browser.close();
   }

@@ -2,41 +2,21 @@
 
 本地优先的便携式笔记工具，支持 Markdown、KaTeX 数学公式、TXT/MD 文件以及 PWA 安装。
 
-## 推荐启动方式
+## 两种使用方式
 
-Windows 用户双击：
+### 单文件离线版
 
-```text
-启动便携式笔记工具.bat
-```
+直接打开 `portable-notes.html` 单文件，即可离线使用，无需 Python、Node 或其他资源。开发者运行 `npm run build` 后，文件位于 `dist/standalone/portable-notes.html`，可单独复制给使用者。
 
-或在项目目录运行：
+浏览器需允许该本地文件使用 IndexedDB；不同浏览器对 `file://` 数据的存储和隔离方式可能不同。此方式不能注册 Service Worker，也没有 PWA 安装入口。
 
-```bash
-python start_notes.py
-```
+### GitHub Pages / PWA
 
-启动器固定监听：
+已部署的 GitHub Pages 版本保留原入口、PWA 安装与离线缓存。在浏览器地址栏出现安装图标时，或点击应用内 `INSTALL`，可按浏览器提示安装。PWA 需要 HTTPS 或 localhost。
 
-```text
-http://127.0.0.1:8765/portable-notes.html
-```
+## 数据迁移
 
-它只监听本机回环地址，不会把服务暴露到局域网。固定端口用于保持 IndexedDB、Service Worker 与已安装 PWA 的 Origin 不变。服务器采用运行时白名单，只提供页面、Manifest、Service Worker 和 `assets/`，不会提供测试、依赖清单或 Python 源码。
-
-若不希望自动打开浏览器：
-
-```bash
-python start_notes.py --no-browser
-```
-
-## 安装为应用
-
-1. 用 Python 启动器打开页面。
-2. 等待浏览器地址栏出现安装图标，或点击工具栏的 `INSTALL`。
-3. 完成安装后，可从开始菜单或桌面启动。
-
-PWA 安装需要 localhost 或 HTTPS。直接双击 HTML 仍可使用基础编辑、预览和本地文件功能，但不能注册 Service Worker，也不会出现 PWA 安装入口。
+笔记数据保存在浏览器 IndexedDB 中，**不会写入单文件 HTML**。Pages、localhost 与本地文件可能使用不同的数据范围。切换使用方式时，先在原位置通过工具栏导出 JSON 备份，再在目标位置导入，并核对笔记、图片和集合。保留原数据及备份直到核对完成；清理浏览器数据前也应先备份。
 
 ## TXT 和 Markdown
 
@@ -80,83 +60,30 @@ $$
 
 Markdown HTML 会经过 DOMPurify 清洗；脚本、事件属性和危险链接不会执行。
 
-## 数据说明
-
-- 笔记保存在当前浏览器 Origin 对应的 IndexedDB 中。
-- 旧版本笔记会自动归入“未分类”，无需手工迁移。
-- `file://`、`http://127.0.0.1:8765` 和其他端口属于不同 Origin，数据不会自动互通。
-- 清理浏览器站点数据或卸载前，请先导出 JSON 全量备份。
-- `portable-notes.original.html` 是升级前原始页面备份。
-
 ## 开发与验证
 
-安装依赖：
+安装依赖并生成两种产物：
 
 ```bash
 npm install
-```
-
-源码模块修改后重新生成兼容 `file://` 的浏览器包：
-
-```bash
 npm run build
 ```
 
-运行全部测试前，先在另一个终端启动服务：
+- `src/index.html`、`src/styles.css`、`src/app.js` 与 `src/` 下的模型模块是源码；`assets/` 保存随应用使用的库、字体和图标。
+- `dist/standalone/portable-notes.html` 是自包含离线版。
+- `dist/pages/` 是 GitHub Pages/PWA 产物；其内部入口路径与旧版保持一致。
+- 构建会删除并重建上述两个产物目录；请勿在其中保存手工文件。
 
-```bash
-python start_notes.py --no-browser
-```
-
-然后运行：
+运行全部测试：
 
 ```bash
 npm run test:all
 ```
 
-测试覆盖：
-
-- 旧数据兼容、Markdown/TXT 新建与集合 CRUD；
-- TXT/MD 文件识别、文件名清洗与导出；
-- Markdown XSS 清洗和 KaTeX 公式；
-- Python 服务回环绑定、MIME、运行时白名单与目录列表禁用；
-- TXT 导入/下载、集合备份、恶意备份、保存竞态、直接打开 HTML、移动端布局、Service Worker 和离线重载。
+测试包括模块、产物以及 Chrome/Chromium 端到端验证；可通过 `CHROME_PATH` 指定浏览器。浏览器测试自动启动仅供测试的临时本机服务，无需单独启动服务器。单文件测试会将 HTML 复制到空目录，断网验证编辑、公式和备份迁移。
 
 ## 部署到 GitHub Pages
 
-项目已包含 `.github/workflows/pages.yml`。每次推送到 `main` 时，GitHub Actions 会：
+`.github/workflows/pages.yml` 在推送到 `main` 或手动触发时安装依赖、构建和测试；通过后发布 `dist/pages/`，并上传名为 `portable-notes-standalone` 的单文件构建产物。仓库的 Pages 设置应选择 GitHub Actions。站点内的 `portable-notes.html`、Manifest 和 Service Worker 路径保持原样。
 
-1. 安装 Node.js 22 和 Python 3.11；
-2. 生成只含运行时文件的 `dist/`；
-3. 运行单元测试、Python 服务测试和 Chrome 端到端测试；
-4. 仅在测试全部通过后部署 GitHub Pages。
-
-首次创建 GitHub 仓库后，在仓库网页打开：
-
-```text
-Settings → Pages → Build and deployment → Source → GitHub Actions
-```
-
-然后推送：
-
-```bash
-git remote add origin https://github.com/<用户名>/<仓库名>.git
-git push -u origin main
-```
-
-发布地址通常是：
-
-```text
-https://<用户名>.github.io/<仓库名>/
-```
-
-本地与 GitHub Pages 是不同 Origin，IndexedDB 数据不会自动迁移。上线前请在本地导出 JSON 备份，再在 Pages 版本中导入。
-
-### 本地验证 Pages 产物
-
-```bash
-npm run build
-npm run test:dist
-```
-
-构建产物位于 `dist/`，并且不会包含 `node_modules`、测试、源码或 Python 服务文件。
+GitHub Pages 与本地文件或 localhost 的数据不会自动互通；需要迁移时使用 JSON 备份。

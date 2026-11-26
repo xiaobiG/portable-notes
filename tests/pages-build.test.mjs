@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { JSDOM } from 'jsdom';
 
-const DIST = path.resolve('dist');
+const DIST = path.resolve('dist/pages');
 
 async function exists(relativePath) {
   try {
@@ -16,16 +17,16 @@ async function exists(relativePath) {
 
 test('Pages 产物包含顶层入口和 PWA 文件', async () => {
   for (const file of ['index.html', 'portable-notes.html', 'manifest.webmanifest', 'sw.js', '.nojekyll']) {
-    assert.equal(await exists(file), true, `缺少 dist/${file}`);
+    assert.equal(await exists(file), true, `缺少 dist/pages/${file}`);
   }
   const index = await fs.readFile(path.join(DIST, 'index.html'), 'utf8');
   assert.match(index, /<title>Portable Notes<\/title>/);
-  assert.match(index, /portable-notes-core\.js\?v=4/);
+  assert.match(index, /portable-notes-core\.js\?v=5/);
 });
 
 test('Pages 产物不包含开发和本地服务文件', async () => {
   for (const file of ['package.json', 'package-lock.json', 'start_notes.py', 'tests', 'src', 'node_modules']) {
-    assert.equal(await exists(file), false, `不应发布 dist/${file}`);
+    assert.equal(await exists(file), false, `不应发布 dist/pages/${file}`);
   }
 });
 
@@ -40,4 +41,19 @@ test('Service Worker 预缓存资源在 Pages 产物中全部存在', async () =
     if (!await exists(target)) missing.push(target);
   }
   assert.deepEqual(missing, []);
+});
+
+test('单文件产物只包含内联资源', async () => {
+  const directory = path.resolve('dist/standalone');
+  assert.deepEqual(await fs.readdir(directory), ['portable-notes.html']);
+  const dom = new JSDOM(await fs.readFile(path.join(directory, 'portable-notes.html'), 'utf8'));
+  assert.equal(dom.window.document.querySelectorAll('script[src], link[rel="stylesheet"], link[rel="manifest"]').length, 0);
+  for (const link of dom.window.document.querySelectorAll('link[href]')) {
+    assert.match(link.getAttribute('href'), /^data:/);
+  }
+  for (const style of dom.window.document.querySelectorAll('style')) {
+    const urls = [...style.textContent.matchAll(/url\(([^)]+)\)/g)].map(match => match[1].replace(/^['"]|['"]$/g, ''));
+    assert.ok(urls.every(url => url.startsWith('data:')), '样式引用了外部资源');
+  }
+  dom.window.close();
 });
