@@ -1,13 +1,12 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { findBrowser } from './helpers/browser.mjs';
 import { pasteImage } from './helpers/files.mjs';
 
-const chrome = [process.env.CHROME_PATH, chromium.executablePath(), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(file => fs.existsSync(file));
-if (!chrome) throw new Error('找不到 Chrome/Chromium');
+const chrome = findBrowser();
 let server;
 before(async () => { server = await startTestServer('dist/pages'); });
 after(async () => { if (server) await server.close(); });
@@ -26,9 +25,11 @@ test('多标签切换、固定、颜色备份和刷新恢复', async () => {
   const { browser, page, errors } = await openPage();
   try {
     await page.locator('#titleInput').fill('First');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('first text');
     await page.locator('#newBtn').click();
     await page.locator('#titleInput').fill('Second');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('second text');
     const first = page.locator('.workspace-tab', { hasText: 'First' });
     const second = page.locator('.workspace-tab', { hasText: 'Second' });
@@ -102,6 +103,7 @@ test('保存失败时拒绝切换标签并保留文本，恢复后可重试', as
       window.__originalPut = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function () { throw new DOMException('test quota', 'QuotaExceededError'); };
     });
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('unsaved text');
     await page.locator('.workspace-tab', { hasText: 'Safe A' }).locator('.tab-select').click();
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVE ERROR');
@@ -342,6 +344,7 @@ test('切换标签恢复各自的编辑和预览模式', async () => {
   const { browser, page } = await openPage();
   try {
     await page.locator('#titleInput').fill('Markdown');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('# Preview this');
     await page.locator('#previewModeBtn').click();
     await page.locator('#markdownPreview h1').waitFor();
@@ -352,7 +355,7 @@ test('切换标签恢复各自的编辑和预览模式', async () => {
     assert.equal(await page.locator('#markdownPreview').isVisible(), true);
     await page.locator('.workspace-tab', { hasText: 'Other' }).locator('.tab-select').click();
     await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Other');
-    assert.equal(await page.locator('#editorText').isVisible(), true);
+    assert.equal(await page.locator('#liveEditor').isVisible(), true);
   } finally { await browser.close(); }
 });
 
@@ -394,11 +397,13 @@ test('移动文档保存期间继续输入不会被旧快照覆盖', async () =>
     await page.locator('#saveCollectionBtn').click();
     await page.locator('.collection-row', { hasText: 'Destination' }).waitFor();
     await page.locator('#titleInput').fill('Moving note');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('before move');
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
     await page.evaluate(() => { window.__slowMove = true; });
     await page.locator('#moveCollectionSelect').selectOption({ label: 'Destination' });
     await page.waitForTimeout(100);
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('edited while moving');
     await page.waitForTimeout(1600);
     await page.reload({ waitUntil: 'networkidle' });
@@ -469,8 +474,10 @@ test('较旧保存完成时不能将尚有新修改的文档显示为已保存',
     });
     await page.goto(`${server.origin}/portable-notes.html`, { waitUntil: 'networkidle' });
     await page.evaluate(() => { window.__slowSave = true; });
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('first change');
     await page.waitForFunction(() => document.querySelector('#saveState').textContent === 'SAVING');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('second change');
     await page.waitForTimeout(650);
     assert.notEqual(await page.locator('#saveState').textContent(), 'SAVED');
@@ -495,11 +502,13 @@ test('移动失败回滚集合时保留期间新增的编辑', async () => {
     await page.locator('#saveCollectionBtn').click();
     await page.locator('.collection-row', { hasText: 'Destination' }).waitFor();
     await page.locator('#titleInput').fill('Rollback note');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('before move');
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
     await page.evaluate(() => { window.__failMove = true; });
     await page.locator('#moveCollectionSelect').selectOption({ label: 'Destination' });
     await page.waitForTimeout(100);
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('keep this edit');
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent === '移动失败');
     await page.waitForTimeout(500);

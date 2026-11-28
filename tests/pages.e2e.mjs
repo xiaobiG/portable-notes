@@ -1,20 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { findBrowser } from './helpers/browser.mjs';
 
-const CHROME = [
-  process.env.CHROME_PATH,
-  chromium.executablePath(),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium'
-].filter(Boolean).find(candidate => fs.existsSync(candidate));
-
-if (!CHROME) throw new Error('找不到 Chrome/Chromium；可通过 CHROME_PATH 指定浏览器路径');
+const CHROME = findBrowser();
 
 test('GitHub Pages 子路径产物可安装并离线重载', async () => {
   const server = await startTestServer('.');
@@ -58,6 +48,7 @@ test('旧版 Service Worker 更新后保留笔记并可离线重载', async () =
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.waitForFunction(async () => (await caches.keys()).includes('portable-notes-v13'));
     await page.locator('#titleInput').fill('Upgrade retained');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('PWA migration stays safe');
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
 
@@ -65,7 +56,7 @@ test('旧版 Service Worker 更新后保留笔记并可离线重载', async () =
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await page.waitForFunction(async () => {
       const names = await caches.keys();
-      return names.includes('portable-notes-v16') && !names.includes('portable-notes-v13');
+      return names.includes('portable-notes-v18') && !names.includes('portable-notes-v13');
     });
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');

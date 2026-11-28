@@ -1,0 +1,5 @@
+{
+  "description": "构造的表格剪贴板样本，非真实 Excel 捕获",
+  "text": "名称\t内容\n001\t甲|乙",
+  "html": "<table><tbody><tr><td>名称</td><td>内容</td></tr><tr><td>001</td><td>甲|乙</td></tr></tbody></table>"
+}

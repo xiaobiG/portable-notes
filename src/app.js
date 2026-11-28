@@ -1,4 +1,4 @@
-const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, renderMarkdown } = window.PortableNotesCore;
+const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, displayText, applyTextareaChange, renderMarkdown } = window.PortableNotesCore;
 
 (() => {
   'use strict';
@@ -40,6 +40,10 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     addCollectionBtn: $('#addCollectionBtn'),
     titleInput: $('#titleInput'),
     editorText: $('#editorText'),
+    liveEditor: $('#liveEditor'),
+    liveEditorView: $('#liveEditorView'),
+    liveTableToolbar: $('#liveTableToolbar'),
+    liveModeBtn: $('#liveModeBtn'),
     markdownPreview: $('#markdownPreview'),
     formatBadge: $('#formatBadge'),
     moveCollectionSelect: $('#moveCollectionSelect'),
@@ -114,9 +118,47 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let pendingImport = null;
   let draggingDepth = 0;
   const MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
-  let viewMode = 'edit';
+  let viewMode = 'live';
   let deferredInstallPrompt = null;
   let previewTimer = null;
+  let textEditState = null;
+  let textComposing = false;
+  const liveEditor = new window.PortableNotesLiveEditor.LiveEditor(el.liveEditorView, {
+    onChange(id, content) {
+      const note = getActive();
+      if (!note || note.id !== id || note.isFilePreview) return;
+      note.content = content;
+      editRevision++;
+      updateStats();
+      persistActive();
+    },
+    onMessage: toast,
+    onPasteImages(id, files) { if (getActive()?.id === id) addImageFiles(files); }
+  });
+
+  function resetTextEditState(note) {
+    textEditState = note ? { id: note.id, display: displayText(note.content || ''), hint: null, undo: [], redo: [], conflict: false } : null;
+  }
+
+  function rememberTextState(stack, raw, display) {
+    // Bound retained snapshots; when an older mixed-ending undo cannot be
+    // reconstructed safely, keep the draft rather than silently rewrite it.
+    if (raw.length > 2_000_000) return;
+    stack.push({ raw, display });
+    let size = stack.reduce((sum, item) => sum + item.raw.length, 0);
+    while (stack.length > 40 || size > 2_000_000) size -= stack.shift().raw.length;
+  }
+
+  function restoreTextHistory(state, note, after, type) {
+    const from = type === 'historyUndo' ? state.undo : state.redo;
+    const to = type === 'historyUndo' ? state.redo : state.undo;
+    const index = from.findLastIndex(item => item.display === after);
+    if (index < 0) return null;
+    const restored = from[index].raw;
+    rememberTextState(to, note.content || '', state.display);
+    from.splice(index);
+    return restored;
+  }
 
   function uid() {
     return (crypto.randomUUID?.() || ('note-' + Date.now() + '-' + Math.random().toString(36).slice(2)));
@@ -277,7 +319,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   function renderNoteItem(note) {
-    const preview = (note.content || '').replace(/\s+/g, ' ').trim() || (note.images?.length ? `[${note.images.length} image${note.images.length > 1 ? 's' : ''}]` : 'empty note');
+    // Only two lines are shown. Keeping the entire document in every list
+    // item's DOM makes long notes expensive to lay out; search still uses the
+    // untruncated note.content in filteredNotes().
+    const summary = (note.content || '').replace(/\s+/g, ' ').trim();
+    const preview = summary.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '') || (note.images?.length ? `[${note.images.length} image${note.images.length > 1 ? 's' : ''}]` : 'empty note');
     const collectionName = note.collectionId ? collections.find(item => item.id === note.collectionId)?.name : 'UNCATEGORIZED';
     return `
       <div class="note-item ${note.id === activeId ? 'active' : ''}" data-id="${escapeHtml(note.id)}" draggable="true">
@@ -455,13 +501,26 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   function setViewMode(mode, { record = true } = {}) {
     const note = getActive();
-    viewMode = mode === 'preview' && note?.format === 'md' ? 'preview' : 'edit';
-    const previewing = viewMode === 'preview';
-    el.editorText.classList.toggle('hidden', previewing);
+    if (record && (textComposing || liveEditor.isComposing())) { toast('请先完成输入法选字'); return; }
+    if (textEditState?.conflict && mode !== 'edit') { toast('请先撤销无法安全保存的输入'); return; }
+    const canLive = note?.format === 'md' && !note.isFilePreview;
+    viewMode = mode === 'preview' && note?.format === 'md' ? 'preview'
+      : mode === 'live' && canLive ? 'live' : 'edit';
+    const previewing = viewMode === 'preview', live = viewMode === 'live';
+    if (live) liveEditor.open(note);
+    if (!live && note && !textEditState?.conflict && !textComposing) {
+      el.editorText.value = note.content || '';
+      resetTextEditState(note);
+    }
+    el.editorText.classList.toggle('hidden', previewing || live);
+    el.liveEditor.classList.toggle('hidden', !live);
+    el.liveTableToolbar.hidden = !live;
     el.markdownPreview.classList.toggle('hidden', !previewing);
-    el.editModeBtn.classList.toggle('active', !previewing);
+    el.liveModeBtn.classList.toggle('active', live);
+    el.editModeBtn.classList.toggle('active', viewMode === 'edit');
     el.previewModeBtn.classList.toggle('active', previewing);
     if (previewing) renderPreview();
+    if (live) liveEditor.refresh();
     if (record && activeId) { captureTabView(); saveWorkspace(); }
   }
 
@@ -470,11 +529,13 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     const isFilePreview = Boolean(note?.isFilePreview);
     el.previewBanner.hidden = !isFilePreview;
     el.savePreviewBtn.disabled = savingPreviews.has(activeId);
-    el.editModeBtn.textContent = isFilePreview ? '原文' : 'EDIT';
-    el.previewModeBtn.textContent = isFilePreview ? '预览' : 'PREVIEW';
+    el.editModeBtn.textContent = isFilePreview ? '原文' : '源码';
+    el.previewModeBtn.textContent = isFilePreview ? '预览' : '阅读';
+    el.liveModeBtn.disabled = !note || note.format !== 'md' || isFilePreview;
     el.editorText.readOnly = isFilePreview;
 
     if (!note) {
+      resetTextEditState(null);
       el.titleInput.value = '';
       el.editorText.value = '';
       el.editorText.placeholder = '选择或新建文档';
@@ -510,8 +571,14 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
     // 切换笔记时才赋值；输入时不重新 render，避免滚动位置被重置。
     el.titleInput.value = note.title || '';
-    el.editorText.value = note.content || '';
+    // Collection metadata refreshes can rerender the same note. Never replace
+    // an uncommitted draft after an ambiguous textarea input.
+    if (!(textEditState?.id === note.id && (textEditState.conflict || textComposing))) {
+      el.editorText.value = note.content || '';
+      resetTextEditState(note);
+    }
 
+    if (note.format === 'md' && !isFilePreview) liveEditor.open(note);
     if (note.format !== 'md') viewMode = 'edit';
     setViewMode(viewMode, { record: false });
     renderImages();
@@ -588,13 +655,13 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   function captureTabView() {
     if (!activeId) return;
-    tabViews[activeId] = { mode: viewMode, scroll: el.editorText.scrollTop, previewScroll: el.markdownPreview.scrollTop,
+    tabViews[activeId] = { mode: viewMode === 'edit' ? 'source' : viewMode, scroll: el.editorText.scrollTop, previewScroll: el.markdownPreview.scrollTop,
       start: el.editorText.selectionStart, end: el.editorText.selectionEnd };
   }
 
   function restoreTabView(id) {
     const state = tabViews[id] || {};
-    viewMode = state.mode === 'preview' ? 'preview' : 'edit';
+    viewMode = state.mode === 'preview' ? 'preview' : state.mode === 'source' ? 'edit' : 'live';
     renderEditor();
     el.editorText.scrollTop = Number(state.scroll) || 0;
     el.markdownPreview.scrollTop = Number(state.previewScroll) || 0;
@@ -649,7 +716,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     captureTabView();
     const index = tabs.findIndex(tab => tab.id === id);
     if (index < 0) return;
-    tabs.splice(index, 1); delete tabViews[id]; filePreviews.delete(id);
+    tabs.splice(index, 1); delete tabViews[id]; filePreviews.delete(id); liveEditor.close(id);
     if (activeId === id) activeId = tabs[Math.min(index, tabs.length - 1)]?.id || null;
     closeTabMenu(); saveWorkspace(); renderList(); restoreTabView(activeId);
   }
@@ -701,7 +768,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       try {
         await idbPut(snapshot);
         failedNoteSaves.delete(note.id);
-        if (activeId === note.id && noteSaveVersions.get(note.id) === version && !saveTimer) { setSaveState('SAVED'); updateStats(); }
+        if (activeId === note.id && noteSaveVersions.get(note.id) === version && !saveTimer && !textEditState?.conflict) { setSaveState('SAVED'); updateStats(); }
         if (!draggingCollection) renderList();
         return true;
       } catch (error) {
@@ -719,6 +786,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function persistActive({ immediate = false } = {}) {
     const note = getActive();
     if (!note || note.isFilePreview) return true;
+    if (textEditState?.id === note.id && textEditState.conflict) return false;
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (immediate) return queueNoteSave(note);
     setSaveState('EDITING', 'saving');
@@ -729,6 +797,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function flushActive() {
     const note = getActive();
     if (!note || note.isFilePreview) return true;
+    if (textComposing || liveEditor.isComposing()) { toast('请先完成输入法选字'); return false; }
+    if (textEditState?.id === note.id && textEditState.conflict) {
+      toast('无法安全保存当前输入，请撤销该次修改后重试');
+      return false;
+    }
     while (true) {
       const revision = editRevision;
       const currentSave = saveTimer ? persistActive({ immediate: true }) : saveChain;
@@ -751,11 +824,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       captureTabView();
       notes.push(note);
       openTab(note.id);
-      viewMode = 'edit';
+      viewMode = format === 'md' ? 'live' : 'edit';
       renderList();
       renderEditor();
       setSaveState('SAVED');
-      el.editorText.focus();
+      if (viewMode === 'live') liveEditor.focus(); else el.editorText.focus();
       toast('NEW NOTE CREATED');
     } catch (err) {
       console.error(err);
@@ -961,6 +1034,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function exportCurrentFile() {
     const note = getActive();
     if (!note) return;
+    if (textEditState?.id === note.id && textEditState.conflict) { toast('请先撤销无法安全保存的输入'); return; }
     const format = note.format === 'txt' ? 'txt' : 'md';
     const fileName = getExportName(note, format);
     const mime = format === 'txt' ? 'text/plain' : 'text/markdown';
@@ -991,6 +1065,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   function exportBackup() {
+    if (textEditState?.conflict) { toast('请先撤销无法安全保存的输入'); return; }
     const payload = {
       app: 'Portable Notes',
       version: 4,
@@ -1272,7 +1347,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function copyCurrentText() {
     const note = getActive();
     if (!note) return;
-    const text = el.editorText.value;
+    if (textEditState?.id === note.id && textEditState.conflict) { toast('请先撤销无法安全保存的输入'); return; }
+    const text = note.content || '';
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -1283,9 +1359,21 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
         fallback.style.cssText = 'position:fixed;left:-9999px;top:0';
         document.body.append(fallback);
         fallback.select();
-        const copied = document.execCommand('copy');
-        fallback.remove();
-        if (!copied) throw new Error('Clipboard copy command failed');
+        let handled = false;
+        const copyExact = event => {
+          if (!event.clipboardData) return;
+          event.clipboardData.setData('text/plain', text);
+          event.preventDefault();
+          handled = true;
+        };
+        document.addEventListener('copy', copyExact, true);
+        try {
+          const copied = document.execCommand('copy');
+          if (!copied || !handled) throw new Error('Clipboard copy command did not preserve source text');
+        } finally {
+          document.removeEventListener('copy', copyExact, true);
+          fallback.remove();
+        }
       }
       toast('COPIED');
     } catch (error) {
@@ -1343,6 +1431,12 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.menuBtn.addEventListener('click', openSidebar);
     el.collectionsBackBtn.addEventListener('click', () => { el.sidebar.dataset.pane = 'collections'; });
     el.mobileBackdrop.addEventListener('click', closeSidebar);
+    el.liveModeBtn.addEventListener('click', () => setViewMode('live'));
+    el.liveTableToolbar.addEventListener('mousedown', event => event.preventDefault());
+    el.liveTableToolbar.addEventListener('click', event => {
+      const action = event.target.closest('[data-table-action]')?.dataset.tableAction;
+      if (action) liveEditor.tableCommand(action);
+    });
     el.editModeBtn.addEventListener('click', () => setViewMode('edit'));
     el.previewModeBtn.addEventListener('click', () => setViewMode('preview'));
     el.savePreviewBtn.addEventListener('click', saveFilePreview);
@@ -1380,10 +1474,48 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.editorText.addEventListener('scroll', () => { captureTabView(); saveWorkspace(); });
     el.markdownPreview.addEventListener('scroll', () => { captureTabView(); saveWorkspace(); });
 
-    el.editorText.addEventListener('input', () => {
+    el.editorText.addEventListener('compositionstart', () => { textComposing = true; });
+    el.editorText.addEventListener('compositionend', () => { textComposing = false; });
+    el.editorText.addEventListener('beforeinput', event => {
+      const note = getActive();
+      if (!note || textEditState?.id !== note.id) return;
+      textEditState.hint = { start: el.editorText.selectionStart, end: el.editorText.selectionEnd, inputType: event.inputType };
+    });
+
+    el.editorText.addEventListener('input', event => {
       const note = getActive();
       if (!note) return;
-      note.content = el.editorText.value;
+      if (!textEditState || textEditState.id !== note.id) resetTextEditState(note);
+      const state = textEditState, after = el.editorText.value;
+      if (state.conflict) {
+        if (after !== displayText(note.content || '')) { setSaveState('EDIT ERROR', 'error'); return; }
+        state.conflict = false;
+        state.display = after;
+        state.hint = null;
+        persistActive();
+        return;
+      }
+      try {
+        const type = event.inputType || state.hint?.inputType || '';
+        const history = type === 'historyUndo' || type === 'historyRedo';
+        let next = history ? restoreTextHistory(state, note, after, type) : null;
+        if (history && next === null && (note.content || '').includes('\r')) throw new Error('无法安全还原原始换行');
+        if (next === null) next = applyTextareaChange(note.content || '', state.display, after, state.hint);
+        if (!history && next !== note.content) {
+          rememberTextState(state.undo, note.content || '', state.display);
+          state.redo = [];
+        }
+        note.content = next;
+        state.display = after;
+        state.hint = null;
+      } catch (error) {
+        console.error(error);
+        state.conflict = true;
+        setSaveState('EDIT ERROR', 'error');
+        toast('无法安全保存当前输入，请撤销该次修改');
+        return;
+      }
+      if (note.format === 'md' && !note.isFilePreview) liveEditor.syncSource(note.content, { start: el.editorText.selectionStart, end: el.editorText.selectionEnd }, event.inputType);
       editRevision++;
       updateStats();
       if (viewMode === 'preview') schedulePreview();
@@ -1524,7 +1656,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
     window.addEventListener('beforeunload', event => {
       captureTabView(); saveWorkspace();
-      if (failedNoteSaves.size) { event.preventDefault(); event.returnValue = ''; }
+      if (failedNoteSaves.size || textEditState?.conflict || textComposing || liveEditor.isComposing()) { event.preventDefault(); event.returnValue = ''; }
       const note = getActive();
       if (note && !note.isFilePreview && db) {
         try {

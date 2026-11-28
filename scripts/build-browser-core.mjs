@@ -6,9 +6,10 @@ export async function buildBrowserCore() {
     'src/note-model.js',
     'src/collection-model.js',
     'src/file-io.js',
+    'src/text-edit.js',
     'src/markdown.js'
   ];
   const modules = await Promise.all(sources.map(file => fs.readFile(file, 'utf8')));
   const body = modules.map(source => source.replace(/^export\s+/gm, '')).join('\n\n');
-  return `/* Generated from src/ by scripts/build-browser-core.mjs. */\n(() => {\n'use strict';\n${body}\nwindow.PortableNotesCore = { normalizeNote, createEmptyNote, normalizeCollection, normalizeCollectionName, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, renderMarkdown };\n})();\n`;
+  return `/* Generated from src/ by scripts/build-browser-core.mjs. */\n(() => {\n'use strict';\n${body}\nwindow.PortableNotesCore = { normalizeNote, createEmptyNote, normalizeCollection, normalizeCollectionName, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, displayText, applyTextareaChange, renderMarkdown };\n})();\n`;
 }

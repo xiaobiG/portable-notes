@@ -1,20 +1,15 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { findBrowser } from './helpers/browser.mjs';
 import { pasteImage } from './helpers/files.mjs';
 
-const CHROME = [process.env.CHROME_PATH, chromium.executablePath(),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(candidate => fsSync.existsSync(candidate));
-if (!CHROME) throw new Error('找不到 Chrome/Chromium；可通过 CHROME_PATH 指定浏览器路径');
+const CHROME = findBrowser();
 
 let server;
 before(async () => { server = await startTestServer('dist/pages'); });
@@ -38,6 +33,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     await original.locator('#saveCollectionBtn').click();
     await original.locator('#newBtn').click();
     await original.locator('#titleInput').fill('Offline transfer');
+    if (!await original.locator('#editorText').isVisible()) await original.locator('#editModeBtn').click();
     await original.locator('#editorText').fill('# Offline\n\n$E=mc^2$');
     await pasteImage(original);
     await original.waitForFunction(() => document.querySelector('#imageCountLabel')?.textContent.includes('1'));
@@ -56,7 +52,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
     await page.goto(pathToFileURL(file).href, { waitUntil: 'load' });
     assert.equal(await page.title(), 'Portable Notes');
-    assert.equal(await page.locator('#editorText').isVisible(), true);
+    assert.equal(await page.locator('#liveEditor').isVisible(), true);
     assert.match(await page.locator('#dbInfo').textContent(), /NO PWA/);
     await page.locator('#importInput').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup });
     await page.locator('#confirmImportBtn').click();

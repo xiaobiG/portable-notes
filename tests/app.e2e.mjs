@@ -1,24 +1,14 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { findBrowser } from './helpers/browser.mjs';
 import { dropFiles } from './helpers/files.mjs';
 
-const CHROME = [
-  process.env.CHROME_PATH,
-  chromium.executablePath(),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium'
-].filter(Boolean).find(candidate => fsSync.existsSync(candidate));
-
-if (!CHROME) throw new Error('找不到 Chrome/Chromium；可通过 CHROME_PATH 指定浏览器路径');
+const CHROME = findBrowser();
 let server;
 let URL;
 before(async () => { server = await startTestServer('dist/pages'); URL = `${server.origin}/portable-notes.html`; });
@@ -46,6 +36,7 @@ test('默认 MD 可安全预览 Markdown 和 KaTeX', async () => {
   await withPage(async ({ page }) => {
     await page.waitForSelector('#formatBadge');
     assert.equal(await page.locator('#formatBadge').textContent(), 'MD');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('# 标题\n\n行内 $E=mc^2$\n\n<img src=x onerror="window.pwned=1">');
     await page.locator('#previewModeBtn').click();
     await page.waitForSelector('#markdownPreview .katex');
@@ -410,6 +401,7 @@ test('恶意 JSON 备份不能注入事件属性', async () => {
 test('输入后立即新建不会丢失上一条笔记', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#titleInput').fill('Old note');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('must persist');
     await page.locator('#newBtn').click();
     await page.waitForTimeout(400);
@@ -422,6 +414,7 @@ test('输入后立即新建不会丢失上一条笔记', async () => {
 test('输入后立即预览文件不会丢失上一条笔记', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#titleInput').fill('Before import');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('persist before import');
     await dropFiles(page, [{ name: 'fixture.txt', type: 'text/plain', content: await fs.readFile('tests/fixture.txt', 'utf8') }]);
     await page.locator('#previewBanner').waitFor();
@@ -436,6 +429,7 @@ test('同 ID 备份导入不会被旧的延迟保存反向覆盖', async () => {
     await page.locator('#titleInput').fill('Same ID');
     await page.waitForTimeout(350);
     const id = await page.locator('.note-item.active').getAttribute('data-id');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('local delayed edit');
     const now = Date.now();
     const payload = JSON.stringify({
@@ -474,7 +468,7 @@ test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () =
   try {
     await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
       const requestUrl = new globalThis.URL(route.request().url());
-      if (requestUrl.searchParams.get('v') === '6') {
+      if (requestUrl.searchParams.get('v') === '7') {
         await route.continue();
         return;
       }
@@ -527,6 +521,7 @@ test('长内容只滚动编辑区且首尾均可完整访问', async () => {
   try {
     await page.goto(URL, { waitUntil: 'networkidle' });
     const content = Array.from({ length: 300 }, (_, index) => `LINE ${index + 1}`).join('\n');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill(content);
     const result = await page.locator('#editorText').evaluate(element => {
       element.scrollTop = element.scrollHeight;
@@ -623,6 +618,7 @@ test('复制按钮复制当前笔记的完整原始文本', async () => {
     });
     await page.reload({ waitUntil: 'networkidle' });
     const content = '# 标题\n\n完整文本 $E=mc^2$\n最后一行';
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill(content);
     await page.getByRole('button', { name: '复制当前笔记全文' }).click();
     assert.equal(await page.evaluate(() => window.__copiedText), content);

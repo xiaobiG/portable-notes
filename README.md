@@ -51,7 +51,7 @@
 
 ## Markdown 与数学公式
 
-Markdown 笔记可在 `EDIT` 和 `PREVIEW` 之间切换。
+正式 Markdown 笔记默认使用“即时编辑”，也可切换到“源码”和只读“阅读”。即时编辑支持点击常见表格的单元格直接输入，工具栏提供行列和对齐操作。把多行多列的表格数据粘贴到已有表格时，从当前单元格开始填充并按需扩展；粘贴到正文时自动建表，第一行作为表头。当前版本拒绝合并单元格和超限的剪贴板表格；部分复杂单元格在网格内显示 Markdown 原文，不能安全映射的表格保留源码供编辑。即时视图支持常见行内和块级公式，点击公式或聚焦后按 Enter 可编辑源码；普通纯文本表格单元格中的公式也可这样编辑。复杂嵌套公式及其他未支持的 Markdown 语法仍可在源码和阅读模式中查看。已知限制和待验收事项见[即时编辑需求记录](docs/requirements/markdown-live-edit.md)。
 
 行内公式：
 
@@ -90,6 +90,35 @@ npm run test:all
 ```
 
 测试包括模块、产物以及 Chrome/Chromium 端到端验证；可通过 `CHROME_PATH` 指定浏览器。浏览器测试自动启动仅供测试的临时本机服务，无需单独启动服务器。单文件测试会将 HTML 复制到空目录，断网验证编辑、公式和备份迁移。
+
+针对已确认的 Markdown 即时编辑、表格和矩阵粘贴需求，单独运行：
+
+```bash
+npm run build
+npm run test:live-edit
+```
+
+该测试调用构建后的正式应用，使用隔离浏览器存储、构造的剪贴板数据及一份真实 LibreOffice macOS 测试样本，不要求安装 Excel，也不等同于真实 Excel、中文输入法或移动设备验收。用例也由 `npm run test:e2e` 和 `npm run test:all` 自动发现。现有 Pages 工作流运行 `test:all`；本地测试通过不代表远端 CI 已运行。测试不依赖 `.scratch/` 中的原型。
+
+当前优先验证 macOS Safari，Windows Edge 和 Linux 实测待环境具备后进行。在 Windows 上运行 Chromium 类浏览器测试时会优先查找常见位置的 Edge；也可在 PowerShell 显式指定浏览器后运行：
+
+```powershell
+$env:CHROME_PATH = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+npm ci
+npm run build
+npm run test:live-edit
+```
+
+指定的 `CHROME_PATH` 不存在时测试会报错，不会自动换成其他浏览器。Safari 不使用 Chromium 驱动；现有 Safari 实际交互验证不能推断 Windows 或 Excel 的结果。
+
+macOS Safari 的真实剪贴板手动验证可使用单独的新端口和临时测试数据：
+
+1. 构建后用 `python3 -m http.server 43978 --bind 127.0.0.1 --directory dist/pages` 启动本机服务，在 Safari 打开 `http://127.0.0.1:43978/portable-notes.html`。若端口已被占用，请换用其他空闲端口。
+2. 在 LibreOffice Calc 或待验收的 Excel 新建临时工作簿，填写两行两列，例如第一行 `Name`、`Value`，第二行 `1`、`A|B`，复制整个区域。
+3. 在新建 Markdown 的即时编辑正文粘贴，确认自动建表、行列与显示值一致，且未误加图片附件。再从第一行正文单元格粘贴相同区域，确认按行列填充并按需扩展。
+4. 在单元格输入一个字符，切换源码和阅读模式并刷新，检查内容仍然一致。结束后停止本机服务。不要使用含真实数据的工作簿执行此检查。
+
+LibreOffice 的成功结果只代表实际使用的 LibreOffice、操作系统和浏览器组合；Microsoft Excel、其他浏览器和平台需要分别验收。
 
 ## 部署到 GitHub Pages
 

@@ -80,8 +80,9 @@
       <span class="format-badge" id="formatBadge">MD</span>
       <select class="collection-select" id="moveCollectionSelect" title="移动到集合" aria-label="移动当前笔记到集合"></select>
       <div class="mode-switch" aria-label="编辑与预览模式">
-        <button class="mode-btn active" id="editModeBtn" type="button">EDIT</button>
-        <button class="mode-btn" id="previewModeBtn" type="button">PREVIEW</button>
+        <button class="mode-btn active" id="liveModeBtn" type="button">即时编辑</button>
+        <button class="mode-btn" id="editModeBtn" type="button">源码</button>
+        <button class="mode-btn" id="previewModeBtn" type="button">阅读</button>
       </div>
 
       <div class="toolbar-actions">
@@ -115,6 +116,18 @@
     <div class="preview-banner" id="previewBanner" hidden><span>只读临时预览 · 刷新后不保留</span><button class="text-btn primary" id="savePreviewBtn" type="button">保存为笔记</button></div>
     <div class="editor-main" id="editorMain">
       <div class="text-shell" id="dropZone">
+        <div id="liveEditor" class="live-editor hidden">
+          <div id="liveTableToolbar" class="live-table-toolbar" role="toolbar" aria-label="表格操作" hidden>
+            <button type="button" data-table-action="add-row">插入行</button>
+            <button type="button" data-table-action="add-column">插入列</button>
+            <button type="button" data-table-action="delete-row">删除行</button>
+            <button type="button" data-table-action="delete-column">删除列</button>
+            <button type="button" data-table-action="left">左对齐</button>
+            <button type="button" data-table-action="center">居中</button>
+            <button type="button" data-table-action="right">右对齐</button>
+          </div>
+          <div id="liveEditorView" class="live-editor-view"></div>
+        </div>
         <textarea id="editorText" class="editor-text" spellcheck="false" placeholder="Start typing Markdown...&#10;&#10;Inline math: $E=mc^2$&#10;Block math: $$...$$"></textarea>
         <article id="markdownPreview" class="markdown-preview hidden" aria-label="Markdown 预览"></article>
       </div>
@@ -197,7 +210,8 @@
 <script src="assets/vendor/marked.js"></script>
 <script src="assets/vendor/purify.min.js"></script>
 <script src="assets/vendor/katex.min.js"></script>
-<script src="assets/vendor/portable-notes-core.js?v=6"></script>
+<script src="assets/vendor/portable-notes-core.js?v=7"></script>
+<script src="assets/vendor/portable-notes-live.js?v=1"></script>
 <!-- APP_SCRIPT -->
 </body>
 </html>

@@ -21,7 +21,7 @@ test('Pages 产物包含顶层入口和 PWA 文件', async () => {
   }
   const index = await fs.readFile(path.join(DIST, 'index.html'), 'utf8');
   assert.match(index, /<title>Portable Notes<\/title>/);
-  assert.match(index, /portable-notes-core\.js\?v=6/);
+  assert.match(index, /portable-notes-core\.js\?v=7/);
 });
 
 test('Pages 产物不包含开发和本地服务文件', async () => {
@@ -56,4 +56,15 @@ test('单文件产物只包含内联资源', async () => {
     assert.ok(urls.every(url => url.startsWith('data:')), '样式引用了外部资源');
   }
   dom.window.close();
+});
+
+
+test('两种产物包含编辑器依赖的许可声明', async () => {
+  const bundle = await fs.readFile(path.join(DIST, 'assets/vendor/portable-notes-live.js'), 'utf8');
+  const single = await fs.readFile(path.resolve('dist/standalone/portable-notes.html'), 'utf8');
+  for (const output of [bundle, single]) {
+    assert.match(output, /\/\/ @codemirror\/view/);
+    assert.match(output, /\/\/ prosemirror-tables/);
+    assert.match(output, /Permission is hereby granted/);
+  }
 });

@@ -39,3 +39,28 @@ test('错误公式不导致整篇预览失败', () => {
   const html = render('before $\\badcommand{$ after');
   assert.match(html, /before/);
 });
+
+test('GFM 表格中的转义竖线属于单元格内容，不产生额外列', () => {
+  const html = render('| 名称 | 说明 |\n| :--- | ---: |\n| 甲 | 一\\|二 |\n| 乙 | `x\\|y` |');
+  const document = new JSDOM(html).window.document;
+  const rows = [...document.querySelectorAll('table tr')].map(row =>
+    [...row.querySelectorAll('th, td')].map(cell => cell.textContent));
+  assert.deepEqual(rows, [['名称', '说明'], ['甲', '一|二'], ['乙', 'x|y']]);
+});
+
+test('表格单元格中的公式渲染，代码中的美元符号保持原文', () => {
+  const html = render('| 类型 | 内容 |\n| --- | --- |\n| 公式 | $x^2$ |\n| 代码 | `price=$5` |');
+  const document = new JSDOM(html).window.document;
+  const rows = document.querySelectorAll('tbody tr');
+  assert.equal(rows[0].querySelectorAll('.katex').length, 1);
+  assert.equal(rows[1].querySelectorAll('.katex').length, 0);
+  assert.equal(rows[1].querySelector('code').textContent, 'price=$5');
+});
+
+test('表格内的恶意 HTML 被清洗，其他单元格仍可阅读', () => {
+  const html = render('| 名称 | 内容 |\n| --- | --- |\n| 安全 | 文字 |\n| 图片 | <img src=x onerror="alert(1)"> |');
+  const document = new JSDOM(html).window.document;
+  assert.equal(document.querySelector('script, [onerror], [onload]'), null);
+  assert.equal(document.querySelector('tbody tr td').textContent, '安全');
+  assert.equal(document.querySelectorAll('tbody tr').length, 2);
+});

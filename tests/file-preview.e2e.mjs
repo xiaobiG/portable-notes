@@ -1,15 +1,14 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startTestServer } from './helpers/http-server.mjs';
+import { findBrowser } from './helpers/browser.mjs';
 import { dropFiles, pasteImage } from './helpers/files.mjs';
 
-const chrome = [process.env.CHROME_PATH, chromium.executablePath(), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(file => fs.existsSync(file));
-if (!chrome) throw new Error('找不到 Chrome/Chromium');
+const chrome = findBrowser();
 let server;
 before(async () => { server = await startTestServer('dist/pages'); });
 after(async () => { if (server) await server.close(); });
@@ -27,6 +26,7 @@ test('Markdown 拖入为只读临时预览，不进入数据库或备份且刷�
   const { browser, page, errors } = await openPage();
   try {
     await page.locator('#titleInput').fill('Original');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('keep me');
     const preventNavigation = await dropFiles(page, [{ name: 'guide.md', type: 'text/markdown', content: '# Guide\n\n$E=mc^2$\n\n<img src=x onerror="window.pwned=1">' }]);
     assert.equal(preventNavigation, false);
@@ -77,6 +77,7 @@ test('TXT 预览显式保存到当前集合，之后可编辑且刷新保留', a
     assert.equal(await page.locator('#titleInput').inputValue(), 'notes');
     assert.equal(await page.locator('#editorText').getAttribute('readonly'), null);
     assert.equal(await page.locator('#moveCollectionSelect option:checked').textContent(), 'Work');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('edited copy');
     await page.waitForFunction(() => document.querySelector('#saveState').textContent === 'SAVED');
     await page.reload({ waitUntil: 'networkidle' });
@@ -112,6 +113,7 @@ test('原笔记保存失败时不会切换到文件预览', async () => {
   const { browser, page } = await openPage();
   try {
     await page.evaluate(() => { window.__put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function () { throw new DOMException('quota', 'QuotaExceededError'); }; });
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('unsaved content');
     await dropFiles(page, [{ name: 'guide.md', content: '# Guide' }]);
     await page.waitForFunction(() => document.querySelector('#saveState').textContent === 'SAVE ERROR');
@@ -195,6 +197,7 @@ test('临时预览中粘贴图片不会添加附件，关闭预览后原笔记�
   const { browser, page } = await openPage();
   try {
     await page.locator('#titleInput').fill('Original');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('keep original');
     await dropFiles(page, [{ name: 'plain.txt', content: 'read only' }]);
     await page.locator('#previewBanner').waitFor();
@@ -218,6 +221,7 @@ test('保存预览期间切换标签不会抢占当前编辑器', async () => {
     });
     await page.goto(`${server.origin}/portable-notes.html`, { waitUntil: 'networkidle' });
     await page.locator('#titleInput').fill('Original');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('keep editing');
     await dropFiles(page, [{ name: 'slow.txt', content: 'preview content' }]);
     await page.locator('#previewBanner').waitFor();
