@@ -13,7 +13,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   const MAX_BACKUP_NOTES = 10000;
   const MAX_BACKUP_COLLECTIONS = 2000;
   const MAX_NOTE_TITLE_LENGTH = 1000;
-  const MAX_NOTE_CONTENT_LENGTH = 10 * 1024 * 1024;
+  const MAX_NOTE_CONTENT_LENGTH = 60 * 1024 * 1024;
   const MAX_IMAGES_PER_NOTE = 200;
   const MAX_IMAGE_DATA_URL_LENGTH = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 1024;
 
@@ -43,6 +43,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     liveEditor: $('#liveEditor'),
     liveEditorView: $('#liveEditorView'),
     liveTableToolbar: $('#liveTableToolbar'),
+    insertTableBtn: $('#insertTableBtn'), insertTableDialog: $('#insertTableDialog'), insertTableForm: $('#insertTableForm'),
+    tableRows: $('#tableRows'), tableColumns: $('#tableColumns'), tableError: $('#tableError'), cancelTableBtn: $('#cancelTableBtn'),
     liveModeBtn: $('#liveModeBtn'),
     markdownPreview: $('#markdownPreview'),
     formatBadge: $('#formatBadge'),
@@ -117,12 +119,13 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let saveTimer = null;
   let pendingImport = null;
   let draggingDepth = 0;
-  const MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
+  const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
   let viewMode = 'live';
   let deferredInstallPrompt = null;
   let previewTimer = null;
   let textEditState = null;
   let textComposing = false;
+  let tableInsertion = null;
   const liveEditor = new window.PortableNotesLiveEditor.LiveEditor(el.liveEditorView, {
     onChange(id, content) {
       const note = getActive();
@@ -308,7 +311,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
     return sortNotes(list).filter(note => {
       if (filter === 'pinned' && !note.pinned) return false;
-      if (filter === 'images' && !(note.images?.length)) return false;
+      if (filter === 'images' && !/!\[[^\]]*\]\(/.test(note.content || '')) return false;
 
       if (!q) return true;
 
@@ -322,8 +325,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     // Only two lines are shown. Keeping the entire document in every list
     // item's DOM makes long notes expensive to lay out; search still uses the
     // untruncated note.content in filteredNotes().
-    const summary = (note.content || '').replace(/\s+/g, ' ').trim();
-    const preview = summary.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '') || (note.images?.length ? `[${note.images.length} image${note.images.length > 1 ? 's' : ''}]` : 'empty note');
+    const summary = (note.content || '').slice(0, 1024).replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*/gi, '[图片数据]').replace(/\s+/g, ' ').trim();
+    const preview = summary.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '') || 'empty note';
     const collectionName = note.collectionId ? collections.find(item => item.id === note.collectionId)?.name : 'UNCATEGORIZED';
     return `
       <div class="note-item ${note.id === activeId ? 'active' : ''}" data-id="${escapeHtml(note.id)}" draggable="true">
@@ -336,7 +339,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
           <span>${shortDate(note.updatedAt || note.createdAt)}</span>
           <span>${note.format.toUpperCase()}</span>
           ${activeCollectionId === 'all' && collectionName ? `<span>${escapeHtml(collectionName)}</span>` : ''}
-          ${note.images?.length ? `<span>${note.images.length} IMG</span>` : ''}
+          ${/!\[[^\]]*\]\(/.test(note.content || '') ? '<span>IMG</span>' : ''}
         </div>
       </div>`;
   }
@@ -515,6 +518,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.editorText.classList.toggle('hidden', previewing || live);
     el.liveEditor.classList.toggle('hidden', !live);
     el.liveTableToolbar.hidden = !live;
+    el.insertTableBtn.disabled = !note || note.format !== 'md' || note.isFilePreview || previewing;
     el.markdownPreview.classList.toggle('hidden', !previewing);
     el.liveModeBtn.classList.toggle('active', live);
     el.editModeBtn.classList.toggle('active', viewMode === 'edit');
@@ -587,43 +591,14 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   }
 
   function renderImages() {
-    const note = getActive();
-    const images = note?.images || [];
-
-    el.imageGrid.innerHTML = images.map(img => `
-      <div class="image-card" data-image-id="${escapeHtml(img.id)}">
-        <img src="${escapeHtml(img.data)}" alt="${escapeHtml(img.name || 'image')}" loading="lazy" />
-        <div class="image-card-foot">
-          <span class="image-name" title="${escapeHtml(img.name || 'image')}">${escapeHtml(img.name || 'image')}</span>
-          <button class="image-remove" title="删除图片" aria-label="删除图片">×</button>
-        </div>
-      </div>
-    `).join('');
-
-    el.attachments.classList.toggle('hidden', images.length === 0);
-    el.imageCountLabel.textContent = `ATTACHMENTS / ${images.length}`;
-
-    el.imageGrid.querySelectorAll('.image-card').forEach(card => {
-      const img = card.querySelector('img');
-      const remove = card.querySelector('.image-remove');
-
-      img.addEventListener('click', () => {
-        el.viewerImg.src = img.src;
-        el.viewer.classList.add('show');
-      });
-
-      remove.addEventListener('click', (e) => {
-        e.stopPropagation();
-        removeImage(card.dataset.imageId);
-      });
-    });
+    el.attachments.classList.add('hidden');
   }
 
   function updateStats() {
     const note = getActive();
     const text = note?.content || '';
     const lines = text ? text.split('\n').length : 1;
-    const imageCount = note?.images?.length || 0;
+    const imageCount = (text.match(/!\[[^\]]*\]\(data:image\//g) || []).length;
 
     el.charCount.textContent = `${text.length} CHARS`;
     el.lineCount.textContent = `${lines} LINES`;
@@ -684,7 +659,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       if (!note) return '';
       return `<div class="workspace-tab ${note.isFilePreview ? 'preview-tab' : ''} ${tab.id === activeId ? 'active' : ''} ${failedNoteSaves.has(tab.id) ? 'save-error' : ''}" data-tab-id="${escapeHtml(tab.id)}" draggable="true" style="--tab-color:${colors[note.tabColor] || (tab.id === activeId ? '#333' : 'transparent')}" role="tab" aria-selected="${tab.id === activeId}">
         <button class="tab-select" type="button" title="${escapeHtml(note.title || 'Untitled')}${failedNoteSaves.has(tab.id) ? ' - 保存失败，请重试' : ''}">${tab.pinned ? '📌 ' : ''}${failedNoteSaves.has(tab.id) ? '● ' : ''}${note.isFilePreview ? '预览 · ' : ''}${escapeHtml(note.title || 'Untitled')}</button>
-        ${note.isFilePreview ? '' : `<button class="tab-menu" type="button" aria-label="标签操作 ${escapeHtml(note.title || 'Untitled')}" title="标签操作">⋯</button>`}
+        <button class="tab-menu" type="button" aria-label="标签操作 ${escapeHtml(note.title || 'Untitled')}" title="标签操作">⋯</button>
         ${tab.pinned ? '' : `<button class="tab-close" type="button" aria-label="关闭 ${escapeHtml(note.title || 'Untitled')}">×</button>`}</div>`;
     }).join('');
     el.tabsList.querySelectorAll('.workspace-tab').forEach(item => {
@@ -706,7 +681,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       });
       const menu = item.querySelector('.tab-menu');
       menu?.addEventListener('click', event => { event.stopPropagation(); showTabMenu(id, menu, colors); });
-      if (menu) item.addEventListener('contextmenu', event => { event.preventDefault(); showTabMenu(id, menu, colors); });
+      item.addEventListener('contextmenu', event => { event.preventDefault(); showTabMenu(id, menu, colors, event); });
     });
   }
 
@@ -721,23 +696,46 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     closeTabMenu(); saveWorkspace(); renderList(); restoreTabView(activeId);
   }
 
-  function showTabMenu(id, button, colors) {
+  async function closeUnpinnedTabs(keepId = null) {
+    const targets = tabs.filter(tab => !tab.pinned && tab.id !== keepId);
+    if (!targets.length) return;
+    const startingId = activeId, revision = editRevision;
+    if (targets.some(tab => savingPreviews.has(tab.id))) { toast('请等待预览保存完成'); return; }
+    if (!await flushActive()) return;
+    await saveChain;
+    if (targets.some(tab => failedNoteSaves.has(tab.id))) { toast('部分标签保存失败，请先重试'); return; }
+    if (activeId !== startingId || editRevision !== revision || targets.some(tab => savingPreviews.has(tab.id) || tab.pinned || !tabs.includes(tab))) { toast('标签状态已变化，请重试'); return; }
+    captureTabView();
+    const closed = new Set(targets.map(tab => tab.id));
+    const oldIndex = tabs.findIndex(tab => tab.id === activeId);
+    for (const tab of targets) { delete tabViews[tab.id]; filePreviews.delete(tab.id); liveEditor.close(tab.id); }
+    tabs = tabs.filter(tab => !closed.has(tab.id));
+    if (keepId && tabs.some(tab => tab.id === keepId)) activeId = keepId;
+    else if (closed.has(activeId)) activeId = tabs[Math.min(Math.max(oldIndex, 0), tabs.length - 1)]?.id || null;
+    closeTabMenu(); saveWorkspace(); renderList(); restoreTabView(activeId);
+  }
+
+  function showTabMenu(id, button, colors, pointer = null) {
     closeTabMenu();
     const tab = tabs.find(item => item.id === id);
     if (!tab) return;
     const menu = document.createElement('div');
     menu.className = 'tab-menu-popover';
-    menu.innerHTML = `<button type="button" data-action="pin">${tab.pinned ? '取消固定标签' : '固定标签'}</button><button type="button" data-action="close">关闭标签</button><div class="tab-colors" aria-label="标签颜色"><button type="button" data-color="" aria-label="默认颜色" title="默认颜色"></button>${Object.entries(colors).map(([name, color]) => `<button type="button" data-color="${name}" style="--swatch:${color}" aria-label="${name}" title="${name}"></button>`).join('')}</div>`;
+    const preview = filePreviews.has(id);
+    menu.innerHTML = `${preview ? '' : `<button type="button" data-action="pin">${tab.pinned ? '取消固定标签' : '固定标签'}</button>`}<button type="button" data-action="close">关闭标签</button><button type="button" data-action="close-others" ${tabs.some(item => !item.pinned && item.id !== id) ? '' : 'disabled'}>关闭其他未固定标签</button><button type="button" data-action="close-all" ${tabs.some(item => !item.pinned) ? '' : 'disabled'}>关闭全部未固定标签</button>${preview ? '' : `<div class="tab-colors" aria-label="标签颜色"><button type="button" data-color="" aria-label="默认颜色" title="默认颜色"></button>${Object.entries(colors).map(([name, color]) => `<button type="button" data-color="${name}" style="--swatch:${color}" aria-label="${name}" title="${name}"></button>`).join('')}</div>`}`;
     document.body.appendChild(menu);
     const rect = button.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, Math.min(rect.left, innerWidth - menu.offsetWidth - 4))}px`;
-    menu.style.top = `${Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 4)}px`;
-    menu.querySelector('[data-action="pin"]').onclick = () => {
+    menu.style.left = `${Math.max(4, Math.min(pointer?.clientX ?? rect.left, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(pointer?.clientY ?? (rect.bottom + 4), innerHeight - menu.offsetHeight - 4))}px`;
+    const pinAction = menu.querySelector('[data-action="pin"]');
+    if (pinAction) pinAction.onclick = () => {
       tab.pinned = !tab.pinned;
       tabs = [...tabs.filter(item => item.pinned), ...tabs.filter(item => !item.pinned)];
       saveWorkspace(); renderTabs(); closeTabMenu();
     };
     menu.querySelector('[data-action="close"]').onclick = () => closeTab(id);
+    menu.querySelector('[data-action="close-others"]').onclick = () => closeUnpinnedTabs(id);
+    menu.querySelector('[data-action="close-all"]').onclick = () => closeUnpinnedTabs();
     menu.querySelectorAll('[data-color]').forEach(swatch => swatch.onclick = async () => {
       const note = notes.find(item => item.id === id);
       if (!note) return;
@@ -901,50 +899,43 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     });
   }
 
+  function insertAtSelection(text) {
+    if (viewMode === 'live') { liveEditor.insertText(text); return true; }
+    el.editorText.focus();
+    if (!document.execCommand('insertText', false, text)) { toast('无法插入内容，请重试'); return false; }
+    return true;
+  }
+
   async function addImageFiles(files) {
     const note = getActive();
-    if (!note || note.isFilePreview || !files?.length) return;
-
+    if (!note || note.isFilePreview || note.format !== 'md' || !files?.length) { toast('请在 Markdown 笔记中粘贴图片'); return; }
+    if (textComposing || liveEditor.isComposing()) { toast('请先完成输入法选字'); return; }
+    if (viewMode === 'edit') {
+      liveEditor.syncSource(note.content || '', { start: el.editorText.selectionStart, end: el.editorText.selectionEnd });
+      liveEditor.setSelection(el.editorText.selectionStart, el.editorText.selectionEnd);
+    }
+    const context = liveEditor.insertionContext();
+    if (['table', 'Table', 'FencedCode', 'CodeBlock'].includes(context)) { toast('请将光标移到表格或代码块外再粘贴图片'); return; }
+    const mode = viewMode, revision = editRevision;
+    const selection = mode === 'live' ? liveEditor.selection() : { from: el.editorText.selectionStart, to: el.editorText.selectionEnd };
+    const from = selection.from, to = selection.to;
     const imageFiles = Array.from(files).filter(file => file.type.startsWith('image/'));
     if (!imageFiles.length) return;
-
-    setSaveState('IMPORTING', 'saving');
-
-    let added = 0;
-
-    for (const file of imageFiles) {
-      if (file.size > MAX_IMAGE_BYTES) {
-        toast(`跳过 ${file.name}：单张图片限制 20MB`);
-        continue;
+    const data = [];
+    try {
+      for (const file of imageFiles) {
+        if (!/^image\/(png|jpeg|gif|webp|avif)$/.test(file.type)) { toast('不支持此图片格式'); return; }
+        if (file.size > MAX_IMAGE_BYTES) { toast('单张图片限制 20MB'); return; }
+        data.push(await fileToDataURL(file));
       }
-
-      try {
-        const data = await fileToDataURL(file);
-        if (!notes.includes(note)) {
-          toast('原文档已删除或被导入覆盖，图片未添加');
-          return;
-        }
-        note.images ||= [];
-        note.images.push({
-          id: uid(),
-          name: file.name || `image-${Date.now()}`,
-          type: file.type || 'image/*',
-          size: file.size || 0,
-          data,
-          createdAt: Date.now()
-        });
-        added++;
-      } catch (err) {
-        console.error(err);
-      }
+    } catch (error) { console.error(error); toast('读取图片失败'); return; }
+    const current = mode === 'live' ? liveEditor.selection() : { from: el.editorText.selectionStart, to: el.editorText.selectionEnd };
+    if (getActive() !== note || !notes.includes(note) || viewMode !== mode || editRevision !== revision || current.from !== from || current.to !== to) {
+      toast('编辑位置已变化，请重新粘贴图片'); return;
     }
-
-    if (added) {
-      if (getActive() === note) { renderImages(); updateStats(); }
-      if (await queueNoteSave(note)) toast(`${added} IMAGE${added > 1 ? 'S' : ''} ADDED`);
-    } else {
-      setSaveState('READY');
-    }
+    const text = data.map(value => `![图片](${value})`).join('\n\n');
+    if ((note.content || '').length - (to - from) + text.length > MAX_NOTE_CONTENT_LENGTH) { toast('图片插入后笔记超过大小限制'); return; }
+    if (insertAtSelection(text)) toast('图片已插入正文');
   }
 
   async function deleteActive() {
@@ -977,7 +968,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function openFilePreview(files) {
     if (files.length !== 1) { toast('请一次拖入一个 TXT 或 Markdown 文件'); return; }
     const file = files[0];
-    if (file.size > MAX_PREVIEW_BYTES) { toast('文件过大：预览限制 10 MiB'); return; }
+    if (file.size > MAX_PREVIEW_BYTES) { toast('文件过大：预览限制 64 MiB'); return; }
     try {
       const parsed = await parseTextFile(file);
       if (!await flushActive()) return;
@@ -1001,6 +992,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   async function saveFilePreview() {
     const preview = getActive();
     if (!preview?.isFilePreview || savingPreviews.has(preview.id)) return;
+    if (preview.content.length > MAX_NOTE_CONTENT_LENGTH) { toast('正文过长，无法保存为笔记'); return; }
     if (libraryMutationInProgress) { toast('请等待备份导入或集合删除完成'); return; }
     savingPreviews.add(preview.id);
     el.savePreviewBtn.disabled = true;
@@ -1076,6 +1068,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
     const json = JSON.stringify(payload, null, 2);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    if (blob.size > MAX_BACKUP_BYTES) { toast('备份超过 100 MiB 导入限制，请先减少数据'); return; }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
 
@@ -1432,6 +1425,47 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.collectionsBackBtn.addEventListener('click', () => { el.sidebar.dataset.pane = 'collections'; });
     el.mobileBackdrop.addEventListener('click', closeSidebar);
     el.liveModeBtn.addEventListener('click', () => setViewMode('live'));
+    el.insertTableBtn.addEventListener('mousedown', event => event.preventDefault());
+    el.insertTableBtn.addEventListener('click', () => {
+      const note = getActive();
+      if (!note || note.isFilePreview || note.format !== 'md' || viewMode === 'preview') return;
+      if (textComposing || liveEditor.isComposing()) { toast('请先完成输入法选字'); return; }
+      if (viewMode === 'edit') {
+        liveEditor.syncSource(note.content || '', { start: el.editorText.selectionStart, end: el.editorText.selectionEnd });
+        liveEditor.setSelection(el.editorText.selectionStart, el.editorText.selectionEnd);
+      }
+      const context = liveEditor.insertionContext();
+      if (context === 'selection' && !confirm('插入表格将替换选中的文字，继续吗？')) return;
+      if (context !== 'text' && context !== 'selection') { toast('请将光标移到普通正文中再插入表格'); return; }
+      const selection = viewMode === 'live' ? liveEditor.selection() : { from: el.editorText.selectionStart, to: el.editorText.selectionEnd };
+      tableInsertion = { note, mode: viewMode, revision: editRevision, from: selection.from, to: selection.to };
+      el.tableError.textContent = ''; el.insertTableDialog.showModal(); el.tableRows.focus(); el.tableRows.select();
+    });
+    el.cancelTableBtn.addEventListener('click', () => el.insertTableDialog.close());
+    el.insertTableForm.addEventListener('submit', event => {
+      event.preventDefault();
+      const rows = Number(el.tableRows.value), columns = Number(el.tableColumns.value), insertion = tableInsertion;
+      if (!Number.isInteger(rows) || !Number.isInteger(columns) || rows < 2 || rows > 100 || columns < 1 || columns > 100 || rows * columns > 1000) {
+        el.tableError.textContent = '请输入 2–100 行、1–100 列，总计不超过 1000 个单元格'; return;
+      }
+      if (!insertion || getActive() !== insertion.note || viewMode !== insertion.mode || editRevision !== insertion.revision) {
+        el.insertTableDialog.close(); toast('编辑状态已变化，请重新插入表格'); return;
+      }
+      const header = `| ${Array.from({ length: columns }, (_, i) => `表头 ${i + 1}`).join(' | ')} |`;
+      const divider = `| ${Array(columns).fill('---').join(' | ')} |`;
+      const empty = `| ${Array(columns).fill('').join(' | ')} |`;
+      const before = displayText(insertion.note.content || '').slice(0, insertion.from);
+      const after = displayText(insertion.note.content || '').slice(insertion.to);
+      const prefix = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
+      const suffix = after && !after.startsWith('\n\n') ? (after.startsWith('\n') ? '\n' : '\n\n') : '';
+      const text = prefix + [header, divider, ...Array(rows - 1).fill(empty)].join('\n') + suffix;
+      el.insertTableDialog.close();
+      if (insertion.mode === 'edit') el.editorText.setSelectionRange(insertion.from, insertion.to);
+      if (insertAtSelection(text)) {
+        if (insertion.mode === 'live') requestAnimationFrame(() => liveEditor.focusTableAt(insertion.from + prefix.length));
+        else el.editorText.setSelectionRange(insertion.from + prefix.length + 2, insertion.from + prefix.length + 6);
+      }
+    });
     el.liveTableToolbar.addEventListener('mousedown', event => event.preventDefault());
     el.liveTableToolbar.addEventListener('click', event => {
       const action = event.target.closest('[data-table-action]')?.dataset.tableAction;
@@ -1558,6 +1592,10 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.viewer.addEventListener('click', () => {
       el.viewer.classList.remove('show');
       el.viewerImg.removeAttribute('src');
+    });
+    el.markdownPreview.addEventListener('click', event => {
+      const image = event.target.closest('img');
+      if (image) { el.viewerImg.src = image.src; el.viewer.classList.add('show'); }
     });
 
     // 粘贴图片：仍保留文字粘贴的默认行为。

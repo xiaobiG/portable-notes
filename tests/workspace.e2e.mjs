@@ -359,7 +359,7 @@ test('切换标签恢复各自的编辑和预览模式', async () => {
   } finally { await browser.close(); }
 });
 
-test('异步读取图片时切换标签仍将图片保存到原文档', async () => {
+test('异步读取图片时切换标签取消插入，不写入错误文档', async () => {
   const { browser, page } = await openPage();
   try {
     await page.locator('#titleInput').fill('Image A');
@@ -378,7 +378,7 @@ test('异步读取图片时切换标签仍将图片保存到原文档', async ()
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('.workspace-tab', { hasText: 'Image A' }).locator('.tab-select').click();
     await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Image A');
-    assert.equal(await page.locator('#imageGrid img').count(), 1);
+    assert.doesNotMatch(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
   } finally { await browser.close(); }
 });
 
@@ -412,17 +412,12 @@ test('移动文档保存期间继续输入不会被旧快照覆盖', async () =>
   } finally { await browser.close(); }
 });
 
-test('后台图片保存失败后可切回原标签重试并保留图片', async () => {
+test('正文图片保存失败时保留内容并可重试', async () => {
   const { browser, page } = await openPage();
   try {
     await page.locator('#titleInput').fill('Failed image A');
-    await page.locator('#newBtn').click();
-    await page.locator('#titleInput').fill('Active B');
-    await page.locator('.workspace-tab', { hasText: 'Failed image A' }).locator('.tab-select').click();
-    await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Failed image A');
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.evaluate(() => {
-      const read = FileReader.prototype.readAsDataURL;
-      FileReader.prototype.readAsDataURL = function (file) { setTimeout(() => read.call(this, file), 700); };
       window.__originalPut = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (value, ...args) {
         if (value?.title === 'Failed image A') throw new DOMException('test quota', 'QuotaExceededError');
@@ -430,18 +425,13 @@ test('后台图片保存失败后可切回原标签重试并保留图片', async
       };
     });
     await pasteImage(page);
-    await page.locator('.workspace-tab', { hasText: 'Active B' }).locator('.tab-select').click();
-    await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Active B');
-    await page.locator('.workspace-tab.save-error', { hasText: 'Failed image A' }).waitFor();
-    await page.locator('.workspace-tab', { hasText: 'Failed image A' }).locator('.tab-select').click();
-    await page.waitForFunction(() => document.querySelector('#titleInput').value === 'Failed image A');
-    assert.equal(await page.locator('#imageGrid img').count(), 1);
-    assert.equal(await page.locator('#saveState').textContent(), 'SAVE ERROR');
+    await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVE ERROR');
+    assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
     await page.evaluate(() => { IDBObjectStore.prototype.put = window.__originalPut; });
     await page.keyboard.press('Control+s');
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
     await page.reload({ waitUntil: 'networkidle' });
-    assert.equal(await page.locator('#imageGrid img').count(), 1);
+    assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
   } finally { await browser.close(); }
 });
 

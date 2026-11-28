@@ -29,14 +29,14 @@ test('GitHub Pages 子路径产物可安装并离线重载', async () => {
   }
 });
 
-test('旧版 Service Worker 更新后保留笔记并可离线重载', async () => {
+for (const oldVersion of [13, 18]) test(`v${oldVersion} Service Worker 更新后保留笔记并可离线重载`, async () => {
   const fsPromises = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
   const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'portable-notes-pwa-upgrade-'));
   const target = path.join(root, 'repo');
   await fsPromises.cp('dist/pages', target, { recursive: true });
-  await fsPromises.copyFile('tests/fixtures/sw-v13.js', path.join(target, 'sw.js'));
+  await fsPromises.copyFile(`tests/fixtures/sw-v${oldVersion}.js`, path.join(target, 'sw.js'));
   const server = await startTestServer(root);
   const url = `${server.origin}/repo/portable-notes.html`;
   let browser;
@@ -46,7 +46,7 @@ test('旧版 Service Worker 更新后保留笔记并可离线重载', async () =
     const page = await context.newPage();
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.evaluate(() => navigator.serviceWorker.ready);
-    await page.waitForFunction(async () => (await caches.keys()).includes('portable-notes-v13'));
+    await page.waitForFunction(async version => (await caches.keys()).includes(`portable-notes-v${version}`), oldVersion);
     await page.locator('#titleInput').fill('Upgrade retained');
     if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('PWA migration stays safe');
@@ -54,15 +54,18 @@ test('旧版 Service Worker 更新后保留笔记并可离线重载', async () =
 
     await fsPromises.copyFile('sw.js', path.join(target, 'sw.js'));
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
-    await page.waitForFunction(async () => {
+    await page.waitForFunction(async version => {
       const names = await caches.keys();
-      return names.includes('portable-notes-v18') && !names.includes('portable-notes-v13');
-    });
+      return names.includes('portable-notes-v19') && !names.includes(`portable-notes-v${version}`);
+    }, oldVersion);
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');
     await context.setOffline(true);
     await page.reload({ waitUntil: 'domcontentloaded' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');
+    await page.locator('#insertTableBtn').click();
+    await page.locator('#insertTableForm button[type=submit]').click();
+    assert.match(await page.locator('#editorText').inputValue(), /表头 1/);
   } finally {
     if (browser) await browser.close();
     await server.close();

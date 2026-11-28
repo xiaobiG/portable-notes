@@ -97,15 +97,16 @@ test('拒绝图片、多文件和超大文件拖放，普通图片粘贴仍有�
     await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('一次拖入一个'));
     await page.evaluate(() => {
       const transfer = new DataTransfer();
-      transfer.items.add(new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.txt', { type: 'text/plain' }));
+      transfer.items.add(new File([new Uint8Array(64 * 1024 * 1024 + 1)], 'large.txt', { type: 'text/plain' }));
       document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
     });
-    await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('10 MiB'));
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('64 MiB'));
+    if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await pasteImage(page);
-    await page.waitForFunction(() => document.querySelector('#imageGrid img'));
+    await page.waitForFunction(() => document.querySelector('#editorText').value.includes('data:image/png;base64,'));
     await page.waitForFunction(() => document.querySelector('#saveState').textContent === 'SAVED');
     await page.reload({ waitUntil: 'networkidle' });
-    assert.equal(await page.locator('#imageGrid img').count(), 1);
+    assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
   } finally { await browser.close(); }
 });
 

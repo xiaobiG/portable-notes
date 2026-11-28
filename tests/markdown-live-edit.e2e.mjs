@@ -794,12 +794,12 @@ for (const destination of ['正文', '表格']) {
         ? {header:['名称','内容'], rows:[['001','甲|乙']]}
         : {header:['项目','数值'], rows:[['名称','内容'],['001','甲|乙']]};
       assert.deepEqual(markdownTableRows(await exportNote(page)), expected);
-      assert.match(await page.locator('#imageCountLabel').textContent(), /0/);
+      assert.match(await page.locator('#imageStatus').textContent(), /0/);
     });
   });
 }
 
-test('L4 仅含图片的剪贴板仍添加图片附件', async () => {
+test('L4 仅含图片的剪贴板插入正文', async () => {
   await withNote(source, async page => {
     await page.locator('#liveEditor .cm-content').focus();
     await page.evaluate(() => {
@@ -807,8 +807,8 @@ test('L4 仅含图片的剪贴板仍添加图片附件', async () => {
       data.items.add(new File([new Uint8Array([137,80,78,71])], 'only-image.png', {type:'image/png'}));
       document.activeElement.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
     });
-    await page.waitForFunction(() => document.querySelector('#imageCountLabel')?.textContent.includes('1'));
-    assert.equal(await exportNote(page), source);
+    await page.waitForFunction(() => document.querySelector('#imageStatus')?.textContent.startsWith('1 '));
+    assert.match(await exportNote(page), /!\[图片\]\(data:image\/png;base64,/);
   });
 });
 
@@ -827,7 +827,7 @@ for (const destination of ['正文', '表格']) {
       });
       await page.getByText('暂不支持粘贴合并单元格', {exact:true}).waitFor();
       assert.equal(await exportNote(page), original);
-      assert.match(await page.locator('#imageCountLabel').textContent(), /0/);
+      assert.match(await page.locator('#imageStatus').textContent(), /0/);
     });
   });
 }
@@ -846,6 +846,6 @@ test('L5 实际 LibreOffice macOS HTML 加图片的剪贴板自动建表', async
     assert.deepEqual(await table.locator('th').allTextContents(), ['Name','Value']);
     assert.deepEqual(await bodyRows(table), [['1','A|B']]);
     assert.deepEqual(markdownTableRows(await exportNote(page)), {header:['Name','Value'],rows:[['1','A|B']]});
-    assert.match(await page.locator('#imageCountLabel').textContent(), /0/);
+    assert.match(await page.locator('#imageStatus').textContent(), /0/);
   });
 });

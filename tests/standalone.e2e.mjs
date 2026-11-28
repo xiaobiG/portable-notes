@@ -36,7 +36,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     if (!await original.locator('#editorText').isVisible()) await original.locator('#editModeBtn').click();
     await original.locator('#editorText').fill('# Offline\n\n$E=mc^2$');
     await pasteImage(original);
-    await original.waitForFunction(() => document.querySelector('#imageCountLabel')?.textContent.includes('1'));
+    await original.waitForFunction(() => document.querySelector('#imageStatus')?.textContent.startsWith('1 '));
     const downloaded = original.waitForEvent('download');
     await original.locator('#exportBtn').click();
     const backup = await fs.readFile(await (await downloaded).path());
@@ -52,7 +52,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
     await page.goto(pathToFileURL(file).href, { waitUntil: 'load' });
     assert.equal(await page.title(), 'Portable Notes');
-    assert.equal(await page.locator('#liveEditor').isVisible(), true);
+    await page.locator('#liveEditor').waitFor({ state: 'visible' });
     assert.match(await page.locator('#dbInfo').textContent(), /NO PWA/);
     await page.locator('#importInput').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup });
     await page.locator('#confirmImportBtn').click();
@@ -63,8 +63,8 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     const item = page.locator('.note-item', { hasText: 'Offline transfer' });
     await item.waitFor();
     await item.click();
-    assert.equal(await page.locator('#editorText').inputValue(), '# Offline\n\n$E=mc^2$');
-    assert.equal(await page.locator('#imageGrid img').count(), 1);
+    assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
+    assert.equal(await page.locator('#imageStatus').textContent(), '1 IMAGE');
     assert.equal(await page.locator('#moveCollectionSelect').locator('option:checked').textContent(), 'Migration');
     await page.locator('#previewModeBtn').click();
     await page.locator('#markdownPreview .katex').waitFor();
@@ -73,13 +73,13 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     assert.equal(await page.evaluate(() => [...document.fonts].some(font => font.family === 'KaTeX_Main' && font.status === 'loaded')), true);
     await page.reload({ waitUntil: 'load' });
     await page.locator('.note-item', { hasText: 'Offline transfer' }).click();
-    assert.equal(await page.locator('#editorText').inputValue(), '# Offline\n\n$E=mc^2$');
+    assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
     const exported = page.waitForEvent('download');
     await page.locator('#exportBtn').click();
     const exportedBackup = await fs.readFile(await (await exported).path());
     const result = JSON.parse(exportedBackup.toString('utf8'));
     const migrated = result.notes.find(note => note.title === 'Offline transfer');
-    assert.equal(migrated.images.length, 1);
+    assert.match(migrated.content, /data:image\/png;base64,/);
     assert.equal(result.collections.find(collection => collection.id === migrated.collectionId).name, 'Migration');
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(consoleProblems, []);
@@ -102,8 +102,8 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     const restoredToggle = restoredGroup.locator('.collection-toggle');
     await restoredToggle.click();
     await restored.locator('#noteList .note-item', { hasText: 'Offline transfer' }).click();
-    assert.equal(await restored.locator('#editorText').inputValue(), '# Offline\n\n$E=mc^2$');
-    assert.equal(await restored.locator('#imageGrid img').count(), 1);
+    assert.match(await restored.locator('#editorText').inputValue(), /data:image\/png;base64,/);
+    assert.equal(await restored.locator('#imageStatus').textContent(), '1 IMAGE');
     await destination.close();
   } finally {
     await browser.close();

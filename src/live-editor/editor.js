@@ -2,7 +2,7 @@ import { EditorState, StateField, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, WidgetType, ViewPlugin, keymap } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
-import { history, undo, redo, defaultKeymap, historyKeymap } from '@codemirror/commands';
+import { history, undo, redo, defaultKeymap, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { EditorState as PMState, Plugin, TextSelection } from 'prosemirror-state';
 import { EditorView as PMView, Decoration as PMDecoration, DecorationSet } from 'prosemirror-view';
 import { keymap as pmKeymap } from 'prosemirror-keymap';
@@ -304,6 +304,13 @@ function marksExtension() {
             decorations.push(Decoration.replace({}).range(first.from, first.to));
             decorations.push(Decoration.replace({}).range(last.from, last.to));
           }
+        } else if (node.name === 'Image') {
+          const source = view.state.doc.sliceString(node.from, node.to);
+          const match = /^!\[([^\]]*)\]\((data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s)]+)\)$/.exec(source);
+          const editing = selection.some(range => range.empty ? range.from > node.from && range.from < node.to : range.from < node.to && range.to > node.from);
+          if (match && !editing) {
+            decorations.push(Decoration.replace({ widget: new ImageWidget(match[2], match[1], node.from, node.to) }).range(node.from, node.to));
+          }
         } else if (node.name === 'Link') {
           const marks = node.node.getChildren('LinkMark');
           const opening = marks[0], closing = marks[1];
@@ -333,6 +340,33 @@ function marksExtension() {
       return Decoration.set(decorations, true);
     }
   }, { decorations: value => value.decorations });
+}
+
+class ImageWidget extends WidgetType {
+  constructor(src, alt, from, to) { super(); this.src = src; this.alt = alt; this.from = from; this.to = to; }
+  eq(other) { return this.src === other.src && this.alt === other.alt && this.from === other.from && this.to === other.to; }
+  toDOM(view) {
+    const wrap = document.createElement('span');
+    wrap.className = 'live-image-wrap';
+    const image = document.createElement('img');
+    image.className = 'live-image'; image.src = this.src; image.alt = this.alt;
+    image.addEventListener('click', () => {
+      const viewer = document.getElementById('viewer'), target = document.getElementById('viewerImg');
+      if (viewer && target) { target.src = this.src; viewer.classList.add('show'); }
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'live-image-remove';
+    remove.textContent = '×'; remove.setAttribute('aria-label', '删除图片');
+    remove.addEventListener('mousedown', event => event.preventDefault());
+    remove.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      view.dispatch({ changes: { from: this.from, to: this.to, insert: '' }, annotations: isolateHistory.of('full'), userEvent: 'delete' });
+      view.focus();
+    });
+    wrap.append(image, remove);
+    return wrap;
+  }
+  ignoreEvent() { return false; }
 }
 
 export class LiveEditor {
@@ -384,6 +418,28 @@ export class LiveEditor {
   undo() { return undo(this.view); }
   redo() { return redo(this.view); }
   selection() { return this.view.state.selection.main; }
+  setSelection(from, to) { this.view.dispatch({ selection: { anchor: from, head: to } }); }
+  insertText(text) {
+    const { from, to } = this.view.state.selection.main;
+    this.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, annotations: isolateHistory.of('full'), userEvent: 'input.paste', scrollIntoView: true });
+    this.view.focus();
+  }
+  focusTableAt(position) {
+    const widget = this.view.state.field(this.tableField).widgets.find(item => item.info.from === position);
+    if (!widget?.view) return false;
+    const view = widget.view;
+    view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(1))));
+    view.focus();
+    return true;
+  }
+  insertionContext() {
+    if (this.activeTable?.view?.hasFocus()) return 'table';
+    const { from, to } = this.view.state.selection.main;
+    for (let node = syntaxTree(this.view.state).resolveInner(from, -1); node; node = node.parent) {
+      if (['FencedCode', 'CodeBlock', 'Table', 'Blockquote', 'ListItem'].includes(node.name)) return node.name;
+    }
+    return from !== to ? 'selection' : 'text';
+  }
   scrollTop() { return this.view.scrollDOM.scrollTop; }
   setScrollTop(value) { this.view.scrollDOM.scrollTop = value; }
 
