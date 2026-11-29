@@ -10,7 +10,7 @@ import { baseKeymap } from 'prosemirror-commands';
 import { tableEditing, goToNextCell, addRowAfter, addColumnAfter, deleteRow, deleteColumn } from 'prosemirror-tables';
 import { displayText } from '../text-edit.js';
 import { rawDocument, rawDocumentField, rawDocumentHistory, setRawDocumentEffect } from './raw-document.js';
-import { parseClipboardGrid, gridToMarkdown } from './clipboard.js';
+import { classifyClipboard, gridToMarkdown } from './clipboard.js';
 import { schema, matrix, tableNode, cellSpan, patchCells, patchExpandedTable, tablesIn } from './table.js';
 import { nestedTableSource, mapNestedChanges } from './nested-table.js';
 
@@ -469,8 +469,25 @@ export class LiveEditor {
 
   handlePaste(event) {
     try {
-      const grid = parseClipboardGrid({ html: event.clipboardData?.getData('text/html') || '', text: event.clipboardData?.getData('text/plain') || '' });
-      if (!grid) return this.pasteImages(event);
+      const html = event.clipboardData?.getData('text/html') || '';
+      const plain = event.clipboardData?.getData('text/plain') || '';
+      const images = [...(event.clipboardData?.items || [])].some(item => item.kind === 'file' && item.type.startsWith('image/'));
+      // In code blocks, tabs and newlines are source text, not a spreadsheet.
+      const inCode = ['FencedCode', 'CodeBlock'].includes(this.insertionContext());
+      const result = inCode && plain ? { kind: 'text', text: plain } : classifyClipboard({ html, text: plain });
+      if (result.kind === 'empty') return this.pasteImages(event);
+      if (result.kind === 'image') {
+        if (images) return this.pasteImages(event);
+        throw new Error('无法安全粘贴此内容，请使用纯文本粘贴');
+      }
+      if (result.kind === 'unsupported') throw new Error('无法安全粘贴此内容，请使用纯文本粘贴');
+      if (result.kind === 'text') {
+        event.preventDefault();
+        this.insertText(result.text);
+        if (images) this.message('已粘贴文本，图片未插入');
+        return true;
+      }
+      const grid = result.grid;
       const text = `\n\n${gridToMarkdown(grid)}\n\n`;
       const { from, to } = this.view.state.selection.main;
       this.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.paste' });
@@ -481,8 +498,21 @@ export class LiveEditor {
 
   handleTablePaste(widget, view, event) {
     try {
-      const grid = parseClipboardGrid({ html: event.clipboardData?.getData('text/html') || '', text: event.clipboardData?.getData('text/plain') || '' });
-      if (!grid) return this.pasteImages(event);
+      const result = classifyClipboard({ html: event.clipboardData?.getData('text/html') || '', text: event.clipboardData?.getData('text/plain') || '' });
+      if (result.kind === 'empty') return this.pasteImages(event);
+      if (result.kind === 'image') {
+        if (this.pasteImages(event)) return true;
+        throw new Error('无法安全粘贴此内容，请使用纯文本粘贴');
+      }
+      if (result.kind === 'unsupported') throw new Error('无法安全粘贴此内容，请使用纯文本粘贴');
+      if (result.kind === 'text') {
+        if (/[\r\n]/.test(result.text)) throw new Error('请将光标移到表格外粘贴文档');
+        event.preventDefault();
+        view.dispatch(view.state.tr.insertText(result.text));
+        if ([...(event.clipboardData?.items || [])].some(item => item.kind === 'file' && item.type.startsWith('image/'))) this.message('已粘贴文本，图片未插入');
+        return true;
+      }
+      const grid = result.grid;
       const position = cellPosition(view.state.selection);
       if (!position) throw new Error('请先选择表格单元格');
       const old = matrix(view.state.doc.firstChild);

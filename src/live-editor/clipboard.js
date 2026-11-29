@@ -15,7 +15,7 @@ function rectangular(rows) {
   return rows.map(row => Array.from({ length: width }, (_, index) => row[index] ?? ''));
 }
 
-export function parseDelimitedGrid(input) {
+export function parseDelimitedGrid(input, { requireRectangular = false } = {}) {
   const text = String(input ?? '').replace(/\r\n?/g, '\n');
   const rows = [];
   let row = [], value = '', quoted = false, closed = false;
@@ -30,6 +30,7 @@ export function parseDelimitedGrid(input) {
       row.push(value); value = ''; closed = false;
       if (row.length > MAX_COLUMNS) throw new Error('粘贴的表格列数过多');
       if (char === '\n') {
+        if (requireRectangular && rows.length && row.length !== rows[0].length) return null;
         rows.push(row); row = [];
         if (rows.length > MAX_ROWS) throw new Error('粘贴的表格行数过多');
       }
@@ -40,16 +41,18 @@ export function parseDelimitedGrid(input) {
   }
   if (quoted) throw new Error('粘贴内容中的引号没有闭合');
   if (row.length || value || !text.endsWith('\n')) { row.push(value); rows.push(row); }
+  if (requireRectangular && rows.some(row => row.length !== rows[0]?.length)) return null;
   return rectangular(rows);
 }
 
-function findTable(node) {
-  if (node.tagName === 'table') return node;
-  for (const child of node.childNodes || []) {
-    const table = findTable(child);
-    if (table) return table;
-  }
-  return null;
+function inspectHtml(node, result = { tables: [], outside: false, images: 0, other: false }) {
+  if (['script', 'style', 'head', 'meta', 'link', 'title'].includes(node.tagName)) return result;
+  if (node.tagName === 'table') { result.tables.push(node); return result; }
+  if (node.nodeName === '#text' && node.value.trim()) result.outside = result.other = true;
+  if (node.tagName === 'img') { result.outside = true; result.images++; }
+  if (['svg', 'video', 'audio', 'iframe', 'object', 'hr', 'br', 'input'].includes(node.tagName)) result.outside = result.other = true;
+  for (const child of node.childNodes || []) inspectHtml(child, result);
+  return result;
 }
 
 function cellText(node) {
@@ -60,10 +63,7 @@ function cellText(node) {
   return (node.childNodes || []).map(cellText).join('');
 }
 
-function htmlGrid(html) {
-  // parse5 builds a data-only tree: no pasted DOM, scripts or network requests.
-  const table = findTable(parseFragment(html));
-  if (!table) return null;
+function htmlGrid(table) {
   const rowNodes = [];
   for (const child of table.childNodes || []) {
     if (child.tagName === 'tr') rowNodes.push(child);
@@ -83,18 +83,65 @@ function htmlGrid(html) {
   return rectangular(rows);
 }
 
-export function parseClipboardGrid({ html = '', text = '' } = {}) {
-  if (html.length + text.length > MAX_CLIPBOARD_CHARS) throw new Error('剪贴板内容过大');
+export function classifyClipboard({ html = '', text = '' } = {}) {
+  // A Markdown table in the text representation is document source, even if
+  // another representation happens to contain only one rendered table.
+  const markdownTable = /^[ \t]*\|[^\r\n]+\|[ \t]*\r?\n[ \t]*\|[ \t:|\-]+\|/m.test(text);
+  if (markdownTable) return { kind: 'text', text };
   if (html) {
-    const grid = htmlGrid(html);
-    if (grid && (grid.length > 1 || grid[0].length > 1)) return grid;
+    // Never parse an unbounded HTML representation just to classify it.
+    if (html.length > MAX_CLIPBOARD_CHARS) {
+      if (text) {
+        const fallback = classifyClipboard({ text });
+        if (fallback.kind === 'grid') throw new Error('剪贴板内容过大');
+        return fallback;
+      }
+      throw new Error('剪贴板内容过大');
+    }
+    // parse5 builds a data-only tree: no pasted DOM, scripts or requests.
+    const { tables, outside, images, other } = inspectHtml(parseFragment(html));
+    const caption = tables.some(table => (table.childNodes || []).some(node => node.tagName === 'caption' && inspectHtml(node).outside));
+    if (tables.length === 1 && !outside && !caption) {
+      if (html.length + text.length > MAX_CLIPBOARD_CHARS) throw new Error('剪贴板内容过大');
+      const grid = htmlGrid(tables[0]);
+      if (grid && (grid.length > 1 || grid[0].length > 1)) {
+        // If a structured text representation disagrees with the HTML table,
+        // it may contain a larger document. Preserve it instead of guessing.
+        if (/[\t\r\n]/.test(text)) {
+          let plainGrid;
+          try { plainGrid = parseDelimitedGrid(text, { requireRectangular: true }); }
+          catch { return { kind: 'text', text }; }
+          if (!plainGrid || plainGrid.length !== grid.length || plainGrid[0].length !== grid[0].length ||
+              grid.some((row, r) => row.some((cell, c) => cell !== plainGrid[r][c].replace(/\u00a0/g, ' ')))) return { kind: 'text', text };
+        }
+        return { kind: 'grid', grid };
+      }
+    } else if (!tables.length && images && !other && !text) {
+      return { kind: 'image' };
+    } else if (tables.length || outside || caption) {
+      return text ? { kind: 'text', text } : { kind: 'unsupported' };
+    }
   }
-  // Plain multi-paragraph text is not sufficient evidence of a spreadsheet.
-  // A single-column spreadsheet has no distinct plain-text representation and
-  // remains a normal text paste unless HTML supplies a table.
-  if (!text.includes('\t')) return null;
-  const grid = parseDelimitedGrid(text);
-  return grid && (grid.length > 1 || grid[0].length > 1) ? grid : null;
+  if (!text) return html ? { kind: 'unsupported' } : { kind: 'empty' };
+  if (!text.includes('\t')) return { kind: 'text', text };
+  if (text.length > MAX_CLIPBOARD_CHARS) {
+    // Large prose with an occasional tab is not evidence of a spreadsheet.
+    const lines = text.split(/\r\n?|\n/);
+    if (lines.some((line, index) => !line.includes('\t') && (line || index < lines.length - 1))) return { kind: 'text', text };
+    throw new Error('剪贴板内容过大');
+  }
+  let grid;
+  try { grid = parseDelimitedGrid(text, { requireRectangular: true }); }
+  catch (error) {
+    if (/引号/.test(error.message)) return { kind: 'text', text };
+    throw error;
+  }
+  return grid && grid[0].length > 1 ? { kind: 'grid', grid } : { kind: 'text', text };
+}
+
+export function parseClipboardGrid(input) {
+  const result = classifyClipboard(input);
+  return result.kind === 'grid' ? result.grid : null;
 }
 
 export function escapeTableText(value, { escapeMath = false } = {}) {

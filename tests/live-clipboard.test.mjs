@@ -20,7 +20,10 @@ test('拒绝合并单元格、嵌套表格、格式错误和超限内容', () =>
   assert.throws(() => parseClipboardGrid({ html: '<table><tr><td colspan="2">x</td></tr><tr><td>y</td></tr></table>' }), /合并/);
   assert.throws(() => parseClipboardGrid({ html: '<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>' }), /嵌套/);
   assert.throws(() => parseDelimitedGrid('"未闭合\t内容'), /闭合/);
-  assert.throws(() => parseClipboardGrid({ text: 'x'.repeat(1_000_001) }), /过大/);
+  assert.throws(() => parseClipboardGrid({ text: 'x'.repeat(1_000_001) + '\t值' }), /过大/);
+  assert.equal(parseClipboardGrid({ text: 'x'.repeat(1_000_001) }), null);
+  assert.throws(() => parseClipboardGrid({ html: ' '.repeat(1_000_001), text: 'A\tB\n1\t2' }), /过大/);
+  assert.equal(parseClipboardGrid({ html: ' '.repeat(1_000_001), text: '普通长文' }), null);
 });
 
 test('粘贴值生成的 Markdown 表格不把内容当作语法', () => {
@@ -48,4 +51,20 @@ test('真实 LibreOffice macOS 剪贴板 HTML 提取显示值与矩阵', async (
   const {readFile} = await import('node:fs/promises');
   const fixture = JSON.parse(await readFile(new URL('./fixtures/libreoffice-macos-clipboard.json', import.meta.url), 'utf8'));
   assert.deepEqual(parseClipboardGrid(fixture), [['Name', 'Value'], ['1', 'A|B']]);
+});
+
+test('包含正文或多个表格的 HTML 不应截取第一个表格', () => {
+  const table = '<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>';
+  for (const html of [`<p>正文</p>${table}`, `${table}<p>结尾</p>`, `${table}${table}`, `${table}<img src="x">`]) {
+    assert.equal(parseClipboardGrid({ html, text: '全文' }), null);
+  }
+  assert.equal(parseClipboardGrid({ html:table, text:'标题\n正文\n结尾' }), null);
+  assert.equal(parseClipboardGrid({ html:'<table><caption>说明</caption><tr><td>A</td><td>B</td></tr></table>', text:'说明\nA\tB' }), null);
+  assert.deepEqual(parseClipboardGrid({ html: `<html><head><style>p { color: red }</style></head><body><div>${table}</div></body></html>`, text: 'A\tB\n1\t2' }), [['A','B'],['1','2']]);
+});
+
+test('普通多段文本内的制表符和 Markdown 文档不应变成矩阵', () => {
+  assert.equal(parseClipboardGrid({ text: '标题\n\n\t缩进的正文\n下一段' }), null);
+  assert.equal(parseClipboardGrid({ html:'<table><tr><td>A</td><td>B</td></tr></table>', text:'# 标题\n\n| A | B |\n| --- | --- |\n| 1 | 2 |' }), null);
+  assert.equal(parseClipboardGrid({ text: '普通文本\n' + 'x'.repeat(1_000_001) + '\t缩进' }), null);
 });

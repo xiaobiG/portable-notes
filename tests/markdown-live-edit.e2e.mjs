@@ -849,3 +849,104 @@ test('L5 实际 LibreOffice macOS HTML 加图片的剪贴板自动建表', async
     assert.match(await page.locator('#imageStatus').textContent(), /0/);
   });
 });
+
+async function pasteContent(page, {text = '', html = '', image = false}) {
+  return page.evaluate(({text, html, image}) => {
+    const data = new DataTransfer();
+    if (text) data.setData('text/plain', text);
+    if (html) data.setData('text/html', html);
+    if (image) data.items.add(new File([new Uint8Array([137,80,78,71])], 'preview.png', {type:'image/png'}));
+    const event = new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data});
+    document.activeElement.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, {text, html, image});
+}
+
+test('长篇 Markdown 与多个 HTML 表格粘贴后完整保存、撤销并刷新', async () => {
+  const text = await fs.readFile(new URL('./fixtures/multiple-tables-document.md', import.meta.url), 'utf8');
+  const html = marked.parse(text);
+  const original = '原正文';
+  await withNote(original, async page => {
+    await page.locator('#liveEditor .cm-content').focus();
+    assert.equal(await pasteContent(page, {text, html}), true);
+    assert.equal(await exportNote(page), original + text);
+    await page.locator('#liveEditor .cm-content').focus();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+    assert.equal(await exportNote(page), original);
+    await page.locator('#liveEditor .cm-content').focus();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z');
+    assert.equal(await exportNote(page), original + text);
+    await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
+    await page.reload({waitUntil:'networkidle'});
+    await page.locator('#noteList .note-item', {hasText:title}).click();
+    assert.equal(await exportNote(page), original + text);
+  });
+});
+
+test('文档和图片同时粘贴时保留文档并提示图片未插入', async () => {
+  const text = '# 标题\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n结尾';
+  await withNote('正文', async page => {
+    await page.locator('#liveEditor .cm-content').focus();
+    await pasteContent(page, {text, html:marked.parse(text), image:true});
+    await page.getByText('已粘贴文本，图片未插入', {exact:true}).waitFor();
+    assert.equal(await exportNote(page), '正文' + text);
+  });
+});
+
+test('表格单元格中拒绝文档型粘贴并保留原文', async () => {
+  await withNote(source, async page => {
+    await bodyCell(await visibleTable(page, '应显示表格'), 0, 0).click();
+    await pasteContent(page, {text:'标题\n\n正文', html:'<p>标题</p><p>正文</p><table><tr><td>A</td><td>B</td></tr></table>'});
+    await page.getByText('请将光标移到表格外粘贴文档', {exact:true}).waitFor();
+    assert.equal(await exportNote(page), source);
+  });
+});
+
+test('代码块中粘贴 TSV 保留为原始文本', async () => {
+  await withNote('```\n代码位置\n```', async page => {
+    await page.locator('#liveEditor .cm-line', {hasText:'代码位置'}).click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+    await pasteContent(page, {text:'A\tB\n1\t2'});
+    assert.equal(await exportNote(page), '```\n代码位置A\tB\n1\t2\n```');
+  });
+});
+
+test('文档粘贴替换选区并保留未修改区域的混合换行', async () => {
+  const original = '前\r\n需要替换\n后\r末尾';
+  await withNote(original, async page => {
+    await page.locator('#liveEditor .cm-line', {hasText:'需要替换'}).click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+ArrowRight' : 'Shift+End');
+    await pasteContent(page, {text:'第一\n第二', html:'<p>第一</p><p>第二</p>'});
+    assert.equal(await exportNote(page), '前\r\n第一\r\n第二\n后\r末尾');
+  });
+});
+
+test('无纯文本的多块 HTML 不会部分粘贴', async () => {
+  await withNote('原正文', async page => {
+    await page.locator('#liveEditor .cm-content').focus();
+    await pasteContent(page, {html:'<p>标题</p><table><tr><td>A</td><td>B</td></tr></table>'});
+    await page.getByText('无法安全粘贴此内容，请使用纯文本粘贴', {exact:true}).waitFor();
+    assert.equal(await exportNote(page), '原正文');
+  });
+});
+
+test('单张图片包含 HTML 表示时仍可粘贴', async () => {
+  await withNote('原正文', async page => {
+    await page.locator('#liveEditor .cm-content').focus();
+    await pasteContent(page, {html:'<img src="cid:clipboard">', image:true});
+    await page.waitForFunction(() => document.querySelector('#imageStatus')?.textContent.startsWith('1 '));
+    assert.match(await exportNote(page), /!\[图片\]\(data:image\/png;base64,/);
+  });
+});
+
+test('真实键盘粘贴纯文本保留完整内容', async () => {
+  await withNote('正文', async page => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.evaluate(() => navigator.clipboard.writeText('标题\n\n普通文字\n第二段'));
+    await page.locator('#liveEditor .cm-content').focus();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v');
+    await page.waitForFunction(() => document.querySelector('#liveEditor')?.textContent.includes('第二段'));
+    assert.equal(await exportNote(page), '正文标题\n\n普通文字\n第二段');
+  });
+});
