@@ -16,6 +16,17 @@ test.after(async () => { if (browser) await browser.close(); if (server) await s
 async function openLibrary(page) { await page.locator('#htmlLibraryOpenBtn').click(); await page.locator('#htmlLibrary').waitFor({state:'visible'}); }
 async function create(page, title, source) { await page.locator('#htmlCreateBtn').click(); await page.locator('#htmlTitle').fill(title); await page.locator('#htmlSource').fill(source); }
 async function run(page) { await page.locator('#htmlRunBtn').click(); await page.locator('#htmlFrameHost iframe').waitFor({state:'visible'}); }
+async function waitForHtmlRecord(page, title, source) {
+  await page.waitForFunction(({ title, source }) => new Promise(resolve => {
+    const open = indexedDB.open('portable-notes-db');
+    open.onerror = () => resolve(false);
+    open.onsuccess = () => {
+      const db = open.result, request = db.transaction('html-documents').objectStore('html-documents').getAll();
+      request.onsuccess = () => { const found = request.result.some(doc => doc.title === title && doc.source === source); db.close(); resolve(found); };
+      request.onerror = () => { db.close(); resolve(false); };
+    };
+  }), { title, source });
+}
 async function backup(page) {
   const pending = page.waitForEvent('download');
   await page.locator('#htmlLibraryCloseBtn').click();
@@ -99,12 +110,14 @@ test('HTML 保存失败时保留草稿并可重试', async () => {
  try {
   await page.goto(server.origin+'/portable-notes.html',{waitUntil:'networkidle'});await openLibrary(page);await create(page,'失败样本','<p>原文</p>');
   await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus')?.textContent==='已保存');
+  await waitForHtmlRecord(page, '失败样本', '<p>原文</p>');
   await page.evaluate(()=>{const put=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){if(this.name==='html-documents'){IDBObjectStore.prototype.put=put;throw new DOMException('模拟配额失败','QuotaExceededError')} return put.apply(this,args)}});
   await page.locator('#htmlSource').fill('<p>保留的草稿</p>');
   await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus')?.textContent.includes('保存失败'));
   assert.equal(await page.locator('#htmlSource').inputValue(),'<p>保留的草稿</p>');
   await page.locator('#htmlRetryBtn').click(); await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus')?.textContent==='已保存');
-  await page.locator('#htmlLibraryCloseBtn').click();await page.reload({waitUntil:'networkidle'});await openLibrary(page);await page.getByRole('button',{name:'失败样本',exact:true}).click();
+  await waitForHtmlRecord(page, '失败样本', '<p>保留的草稿</p>');
+  await page.locator('#htmlLibraryCloseBtn').click();await page.locator('#htmlLibrary').waitFor({state:'hidden'});await page.reload({waitUntil:'networkidle'});await openLibrary(page);await page.getByRole('button',{name:'失败样本',exact:true}).click();
   assert.equal(await page.locator('#htmlSource').inputValue(),'<p>保留的草稿</p>');
  } finally {await context.close();}
 });
