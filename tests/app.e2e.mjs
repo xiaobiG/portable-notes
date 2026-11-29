@@ -468,7 +468,7 @@ test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () =
   try {
     await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
       const requestUrl = new globalThis.URL(route.request().url());
-      if (requestUrl.searchParams.get('v') === '8') {
+      if (requestUrl.searchParams.get('v') === '9') {
         await route.continue();
         return;
       }

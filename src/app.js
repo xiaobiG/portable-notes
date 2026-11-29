@@ -1792,7 +1792,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     setupPWA();
     try {
       db = await openDB();
-      htmlLibrary = createHtmlLibrary({ readAll: htmlReadAll, write: htmlWrite, remove: htmlDelete, toast, uid, beforeOpen: flushActive });
+      htmlLibrary = createHtmlLibrary({ readAll: htmlReadAll, write: htmlWrite, remove: htmlDelete, toast, uid, beforeOpen: flushActive, isLibraryMutating: () => libraryMutationInProgress });
       collections = await idbGetAllCollections();
       notes = (await idbGetAll()).map(note => {
         const normalized = normalizeNote(note);

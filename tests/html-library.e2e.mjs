@@ -249,3 +249,109 @@ test('HTML 库的快捷键作用于 HTML 文档，不触发后台笔记操作', 
   assert.equal(after,before);
  } finally {await context.close();}
 });
+
+async function installTemporarySaveHook(page, replacement) {
+ await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
+  const response = await route.fetch(); const body = await response.text();
+  const marker = 'const next = await write(saved, 0);';
+  assert.equal(body.split(marker).length, 2, '未找到临时保存测试注入点');
+  await route.fulfill({response, body:body.replace(marker, replacement + '\n      ' + marker)});
+ });
+}
+
+async function htmlRecords(page) {
+ return page.evaluate(() => new Promise((resolve, reject) => {
+  const request = indexedDB.open('portable-notes-db'); request.onerror = () => reject(request.error);
+  request.onsuccess = () => { const db = request.result, r = db.transaction('html-documents').objectStore('html-documents').getAll(); r.onsuccess = () => { db.close(); resolve(r.result); }; r.onerror = () => { db.close(); reject(r.error); }; };
+ }));
+}
+
+for (const mode of ['http', 'offline-file']) test(`同一页面连续保存临时 HTML 且无未捕获异常 (${mode})`, async () => {
+ const context=await browser.newContext(); const page=await context.newPage(); const errors=[];page.on('pageerror', e=>errors.push(e.message));
+ try {
+  if (mode==='offline-file') { await context.setOffline(true); await page.goto(pathToFileURL(process.cwd()+'/dist/standalone/portable-notes.html').href); }
+  else await page.goto(server.origin+'/portable-notes.html');
+  for (const [name,content] of [['first.html','<!doctype html><p>first</p>'],['second.html','<!doctype html><p>second</p>']]) {
+   await dropFiles(page,[{name,type:'text/html',content}]);
+   const button=page.locator('#htmlSavePreviewBtn'); await button.waitFor({state:'visible'}); assert.equal(await button.isEnabled(),true);
+   if(name==='second.html') {await run(page);await page.frameLocator('#htmlFrameHost iframe').locator('p').waitFor();}
+   await button.click();await button.waitFor({state:'hidden'});await page.waitForFunction(()=>!document.querySelector('#htmlSavePreviewBtn').disabled);
+  }
+  const records=await htmlRecords(page); assert.deepEqual(records.map(r=>[r.title,r.source]).sort(),[['first','<!doctype html><p>first</p>'],['second','<!doctype html><p>second</p>']]);
+  assert.deepEqual(errors,[]);
+ } finally {await context.close();}
+});
+
+test('临时 HTML 保存失败保留预览数据，可重试且不会重复创建', async () => {
+ const context=await browser.newContext();const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ try {
+  await page.goto(server.origin+'/portable-notes.html');
+  const html='<!doctype html><button onclick="localStorage.setItem(\'k\',\'v\')">写入</button>';
+  await dropFiles(page,[{name:'retry.html',type:'text/html',content:html}]);await run(page);await page.frameLocator('#htmlFrameHost iframe').locator('button').click();
+  await page.evaluate(()=>{const original=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(...args) { if (this.name==='html-documents') { IDBObjectStore.prototype.put=original; this.transaction.abort(); return; } return original.apply(this,args); };});await page.locator('#htmlSavePreviewBtn').click();
+  await page.getByText('保存失败，临时预览仍保留').waitFor();assert.equal(await page.locator('#htmlSavePreviewBtn').isEnabled(),true);
+  assert.match(await page.locator('#htmlSaveStatus').textContent(),/保存失败/);
+  assert.equal(await page.locator('#htmlFrameHost iframe').isVisible(),true);assert.equal((await htmlRecords(page)).length,0);
+  await page.locator('#htmlSavePreviewBtn').click();await page.locator('#htmlSavePreviewBtn').waitFor({state:'hidden'});await page.waitForFunction(()=>!document.querySelector('#htmlSavePreviewBtn').disabled);
+  const records=await htmlRecords(page);assert.equal(records.length,1);assert.equal(records[0].source,html);assert.deepEqual(records[0].storage,[['k','v']]);assert.deepEqual(errors,[]);
+ } finally {await context.close();}
+});
+
+test('预览握手超时时临时保存可重试', async () => {
+ const context=await browser.newContext();const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ try {
+  await page.route('**/assets/vendor/portable-notes-core.js*',async route=>{
+   const response=await route.fetch(), body=await response.text();
+   const marker="if (event.source === parent && event.data?.portableNotesHtml === 'flush'";
+   assert.equal(body.split(marker).length,2);
+   await route.fulfill({response,body:body.replace(marker,"if (!window.__blockFlush && event.source === parent && event.data?.portableNotesHtml === 'flush'")});
+  });
+  await page.goto(server.origin+'/portable-notes.html');
+  await dropFiles(page,[{name:'timeout.html',type:'text/html',content:'<!doctype html><script>window.__blockFlush=true</script><p>运行中</p>'}]);await run(page);
+  await page.frameLocator('#htmlFrameHost iframe').locator('p').waitFor();await page.locator('#htmlSavePreviewBtn').click();
+  await page.getByText('保存未完成，临时预览仍保留').waitFor({timeout:6000});assert.match(await page.locator('#htmlSaveStatus').textContent(),/页面无响应/);
+  assert.equal(await page.locator('#htmlSavePreviewBtn').isEnabled(),true);assert.equal((await htmlRecords(page)).length,0);
+  await page.frameLocator('#htmlFrameHost iframe').locator('p').evaluate(()=>{window.__blockFlush=false});
+  await page.locator('#htmlSavePreviewBtn').click();await page.locator('#htmlSavePreviewBtn').waitFor({state:'hidden'});assert.equal((await htmlRecords(page)).length,1);assert.deepEqual(errors,[]);
+ } finally {await context.close();}
+});
+
+test('临时保存期间阻止切换关闭和重复保存，并保留期间收到的页面数据', async () => {
+ const context=await browser.newContext();const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ try {
+  await installTemporarySaveHook(page, 'if (window.__saveGate) { window.__saveWaiting = true; await window.__saveGate; }');
+  await page.goto(server.origin+'/portable-notes.html');
+  await dropFiles(page,[{name:'first.html',type:'text/html',content:'<p>first</p>'}]);await page.locator('#htmlSavePreviewBtn').click();await page.locator('#htmlSavePreviewBtn').waitFor({state:'hidden'});await page.waitForFunction(()=>!document.querySelector('#htmlSavePreviewBtn').disabled);
+  const html=`<!doctype html><button id="local" onclick="localStorage.setItem('k','later')">local</button><button id="session" onclick="sessionStorage.setItem('s','current');parent.postMessage({testMarker:'session-sent'},'*')">session</button><span id="result"></span><script>document.querySelector('#result').textContent=(localStorage.getItem('k')||'none')+'/'+(sessionStorage.getItem('s')||'none')</script>`;
+  await dropFiles(page,[{name:'later.html',type:'text/html',content:html}]);await run(page);await page.frameLocator('#htmlFrameHost iframe').locator('#result').waitFor();
+  await page.evaluate(()=>{window.__saveGate=new Promise(resolve=>{window.__releaseSave=resolve})});await page.locator('#htmlSavePreviewBtn').click();await page.waitForFunction(()=>window.__saveWaiting);
+  assert.equal(await page.locator('#htmlSavePreviewBtn').isDisabled(),true);
+  await page.locator('#htmlSavePreviewBtn').evaluate(button=>button.click());await page.getByRole('button',{name:'first',exact:true}).click();
+  await page.locator('#htmlLibraryCloseBtn').click();await dropFiles(page,[{name:'ignored.html',type:'text/html',content:'ignored'}]);
+  assert.equal(await page.locator('#htmlLibrary').isVisible(),true);assert.equal(await page.locator('#htmlTitle').inputValue(),'later');assert.equal(await page.locator('#htmlFrameHost iframe').isVisible(),true);
+  await page.evaluate(()=>window.addEventListener('message', event=>{if(event.data?.testMarker==='session-sent') window.__sessionAck=true;}));
+  await page.frameLocator('#htmlFrameHost iframe').locator('#local').click();await page.frameLocator('#htmlFrameHost iframe').locator('#session').click();
+  await page.waitForFunction(()=>window.__sessionAck);
+  await page.evaluate(()=>window.__releaseSave());await page.locator('#htmlSavePreviewBtn').waitFor({state:'hidden'});await page.waitForFunction(()=>!document.querySelector('#htmlSavePreviewBtn').disabled && document.querySelector('#htmlSaveStatus').textContent==='已保存');
+  let records=await htmlRecords(page);assert.equal(records.length,2);assert.deepEqual(records.find(r=>r.title==='later').storage,[['k','later']]);
+  await run(page);assert.equal(await page.frameLocator('#htmlFrameHost iframe').locator('#result').textContent(),'later/current');
+  await page.locator('#htmlLibraryCloseBtn').click();await page.reload();await openLibrary(page);await page.getByRole('button',{name:'later',exact:true}).click();await run(page);
+  assert.equal(await page.frameLocator('#htmlFrameHost iframe').locator('#result').textContent(),'later/none');records=await htmlRecords(page);assert.equal(records.length,2);assert.deepEqual(errors,[]);
+ } finally {await context.close();}
+});
+
+test('保存期间追加的页面数据写入失败后可重试，不重复创建文档', async () => {
+ const context=await browser.newContext();const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ try {
+  await installTemporarySaveHook(page, 'if (window.__saveGate) { window.__saveWaiting = true; await window.__saveGate; }');
+  await page.goto(server.origin+'/portable-notes.html');
+  await dropFiles(page,[{name:'late-error.html',type:'text/html',content:`<!doctype html><button onclick="localStorage.setItem('k','later')">write</button>`}]);await run(page);await page.frameLocator('#htmlFrameHost iframe').locator('button').waitFor();
+  await page.evaluate(()=>{window.__saveGate=new Promise(resolve=>{window.__releaseSave=resolve});const put=IDBObjectStore.prototype.put;let count=0;IDBObjectStore.prototype.put=function(...args){if(this.name==='html-documents' && ++count===2){IDBObjectStore.prototype.put=put;this.transaction.abort();return;}return put.apply(this,args);};});
+  await page.locator('#htmlSavePreviewBtn').click();await page.waitForFunction(()=>window.__saveWaiting);await page.frameLocator('#htmlFrameHost iframe').locator('button').click();
+  await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus').textContent.includes('临时预览'));await page.evaluate(()=>window.__releaseSave());
+  await page.getByText('HTML 已创建，页面数据保存失败，请重试').waitFor();await page.waitForFunction(()=>!document.querySelector('#htmlSavePreviewBtn').disabled);
+  let records=await htmlRecords(page);assert.equal(records.length,1);assert.deepEqual(records[0].storage,[]);assert.equal(await page.locator('#htmlRetryBtn').isVisible(),true);
+  await page.locator('#htmlRetryBtn').click();await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus').textContent==='已保存');
+  records=await htmlRecords(page);assert.equal(records.length,1);assert.deepEqual(records[0].storage,[['k','later']]);assert.deepEqual(errors,[]);
+ } finally {await context.close();}
+});
