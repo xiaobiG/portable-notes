@@ -44,6 +44,7 @@
         </div>
       </div>      </div>
     <div class="documents-actions" aria-label="文档操作">
+      <button class="text-btn" id="htmlLibraryOpenBtn" type="button" title="打开独立 HTML 文档库">HTML 库</button>
       <button class="icon-btn" id="importBtn" title="导入 JSON 备份" aria-label="导入备份">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 20h14"/></svg>
         </button>
@@ -154,8 +155,27 @@
     </div>
   </main>
   <div class="mobile-backdrop" id="mobileBackdrop"></div>
-  <div class="file-drop-overlay" id="fileDropOverlay" aria-hidden="true"><span>松开以预览 TXT / Markdown 文件</span></div>
+  <div class="file-drop-overlay" id="fileDropOverlay" aria-hidden="true"><span>松开以预览 TXT / Markdown / HTML 文件</span></div>
 </div>
+
+<section class="html-library" id="htmlLibrary" role="dialog" aria-modal="true" aria-label="HTML 文档库" hidden>
+  <div class="html-library-header"><strong>HTML 文档库</strong><span>独立管理 · 隔离预览</span><button class="text-btn" id="htmlLibraryCloseBtn" type="button">返回笔记</button></div>
+  <div class="html-library-body">
+    <aside class="html-library-sidebar" aria-label="HTML 文档列表">
+      <div class="html-library-actions"><button class="text-btn primary" id="htmlCreateBtn" type="button">新建 HTML</button><button class="text-btn" id="htmlImportBtn" type="button">导入文件</button></div>
+      <input class="search" id="htmlSearch" placeholder="搜索 HTML" aria-label="搜索 HTML 文档" />
+      <div id="htmlDocumentList" class="html-document-list"></div>
+    </aside>
+    <div class="html-library-editor">
+      <div class="html-editor-toolbar"><input id="htmlTitle" class="title-input" aria-label="HTML 文档标题" placeholder="HTML 文档标题" /><button class="text-btn primary" id="htmlSavePreviewBtn" type="button" hidden>保存为 HTML 文档</button>
+        <button class="text-btn" id="htmlSourceBtn" type="button">源码</button><button class="text-btn primary" id="htmlRunBtn" type="button">运行预览</button><button class="text-btn" id="htmlStopBtn" type="button" hidden>强制停止</button><button class="text-btn" id="htmlExportBtn" type="button">导出 HTML</button><button class="text-btn" id="htmlClearDataBtn" type="button">清除页面数据</button><button class="text-btn danger" id="htmlDeleteBtn" type="button">删除</button><button class="text-btn" id="htmlRetryBtn" type="button" hidden>重试保存</button><span id="htmlSaveStatus" role="status"></span></div>
+      <p id="htmlRuntimeInfo" class="html-runtime-info"></p>
+      <textarea id="htmlSource" class="html-source" aria-label="HTML 源码" spellcheck="false"></textarea>
+      <div id="htmlFrameHost" class="html-frame-host" hidden></div>
+    </div>
+  </div>
+  <input id="htmlImportInput" type="file" accept=".html,.htm,text/html" hidden />
+</section>
 
 <div class="modal" id="deleteModal">
   <div class="dialog">
@@ -171,7 +191,7 @@
 <div class="modal" id="importModal">
   <div class="dialog">
     <h3>IMPORT BACKUP</h3>
-    <p>导入会合并备份中的笔记。ID 相同的笔记将被备份版本覆盖；其他现有笔记会保留。</p>
+    <p>导入会合并备份中的笔记和 HTML 文档。ID 相同的项目将被备份版本覆盖，包括 HTML 的页面数据；其他现有项目会保留。</p>
     <div class="dialog-actions">
       <button class="text-btn" id="cancelImportBtn">CANCEL</button>
       <button class="text-btn primary" id="confirmImportBtn">IMPORT</button>
@@ -220,7 +240,7 @@
 <script src="assets/vendor/marked.js"></script>
 <script src="assets/vendor/purify.min.js"></script>
 <script src="assets/vendor/katex.min.js"></script>
-<script src="assets/vendor/portable-notes-core.js?v=7"></script>
+<script src="assets/vendor/portable-notes-core.js?v=8"></script>
 <script src="assets/vendor/portable-notes-live.js?v=3"></script>
 <!-- APP_SCRIPT -->
 </body>

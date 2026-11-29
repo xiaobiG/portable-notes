@@ -73,7 +73,7 @@ singleHtml = replaceOnce(singleHtml, '<link rel="stylesheet" href="assets/vendor
 for (const name of ['marked.js', 'purify.min.js', 'katex.min.js']) {
   singleHtml = replaceOnce(singleHtml, `<script src="assets/vendor/${name}"></script>`, script(await read(`assets/vendor/${name}`)));
 }
-singleHtml = replaceOnce(singleHtml, '<script src="assets/vendor/portable-notes-core.js?v=7"></script>', script(core));
+singleHtml = replaceOnce(singleHtml, '<script src="assets/vendor/portable-notes-core.js?v=8"></script>', script(core));
 singleHtml = replaceOnce(singleHtml, '<script src="assets/vendor/portable-notes-live.js?v=3"></script>', script(live.replace(/<\/script/gi, '<\\/script')));
 await fs.writeFile(path.join(standalone, 'portable-notes.html'), singleHtml);
 console.log('Built dist/pages/ and dist/standalone/portable-notes.html');

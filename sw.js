@@ -1,4 +1,4 @@
-const CACHE_NAME = 'portable-notes-v20';
+const CACHE_NAME = 'portable-notes-v21';
 const APP_SHELL = [
   './',
   './portable-notes.html',
@@ -7,7 +7,7 @@ const APP_SHELL = [
   './assets/vendor/purify.min.js',
   './assets/vendor/katex.min.js',
   './assets/vendor/katex.min.css',
-  './assets/vendor/portable-notes-core.js?v=7',
+  './assets/vendor/portable-notes-core.js?v=8',
   './assets/vendor/portable-notes-live.js?v=3',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',

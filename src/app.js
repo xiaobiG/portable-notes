@@ -1,12 +1,13 @@
-const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, displayText, applyTextareaChange, renderMarkdown } = window.PortableNotesCore;
+const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAvailable, sortCollections, resolveCollectionId, isSafeCollectionId, parseTextFile, getExportName, downloadText, displayText, applyTextareaChange, renderMarkdown, normalizeHtmlDocument, createHtmlLibrary } = window.PortableNotesCore;
 
 (() => {
   'use strict';
 
   const DB_NAME = 'portable-notes-db';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   const STORE = 'notes';
   const COLLECTIONS_STORE = 'collections';
+  const HTML_STORE = 'html-documents';
   const SAVE_DELAY = 260;
   const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 单张 20MB 上限，避免误操作撑爆数据库
   const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
@@ -126,6 +127,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let textEditState = null;
   let textComposing = false;
   let tableInsertion = null;
+  let htmlLibrary = null;
   const liveEditor = new window.PortableNotesLiveEditor.LiveEditor(el.liveEditorView, {
     onChange(id, content) {
       const note = getActive();
@@ -207,10 +209,47 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
           collectionStore.createIndex('name', 'name');
           collectionStore.createIndex('updatedAt', 'updatedAt');
         }
+        if (!database.objectStoreNames.contains(HTML_STORE)) database.createObjectStore(HTML_STORE, { keyPath: 'id' });
       };
 
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => toast('数据库升级被其他页面阻塞，请关闭其他旧版 Portable Notes 页面');
+      req.onsuccess = () => {
+        req.result.onversionchange = () => { req.result.close(); toast('数据库已更新，请刷新页面'); };
+        resolve(req.result);
+      };
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  function htmlReadAll() {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(HTML_STORE, 'readonly'), request = tx.objectStore(HTML_STORE).getAll();
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  function htmlWrite(doc, expectedRevision) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(HTML_STORE, 'readwrite');
+      const store = tx.objectStore(HTML_STORE), request = store.get(doc.id);
+      let conflict = false, next = 0;
+      request.onsuccess = () => {
+        const current = request.result;
+        if ((current?.revision ?? 0) !== expectedRevision || (!current && expectedRevision !== 0)) { conflict = true; tx.abort(); return; }
+        next = expectedRevision + 1;
+        store.put(normalizeHtmlDocument({ ...doc, revision: next }));
+      };
+      tx.oncomplete = () => resolve(next); tx.onerror = () => reject(tx.error);
+      tx.onabort = () => { const error = new Error(conflict ? 'HTML 文档已在其他页面更改' : 'HTML 保存失败'); if (conflict) error.name = 'HtmlConflictError'; reject(error); };
+    });
+  }
+
+  function htmlDelete(id, expectedRevision) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(HTML_STORE, 'readwrite'), store = tx.objectStore(HTML_STORE), request = store.get(id);
+      request.onsuccess = () => { if (!request.result || request.result.revision !== expectedRevision) { tx.abort(); return; } store.delete(id); };
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('HTML 删除失败'));
     });
   }
 
@@ -1056,14 +1095,18 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     toast(`${format.toUpperCase()} FILE EXPORTED`);
   }
 
-  function exportBackup() {
+  async function exportBackup() {
     if (textEditState?.conflict) { toast('请先撤销无法安全保存的输入'); return; }
+    if (htmlLibrary && !await htmlLibrary.flush()) { toast('HTML 页面数据尚未确认保存'); return; }
+    let htmlDocuments;
+    try { htmlDocuments = await htmlReadAll(); } catch (error) { console.error(error); toast('HTML 文档读取失败，未导出备份'); return; }
     const payload = {
       app: 'Portable Notes',
-      version: 4,
+      version: 5,
       exportedAt: new Date().toISOString(),
       collections,
-      notes
+      notes,
+      htmlDocuments
     };
 
     const json = JSON.stringify(payload, null, 2);
@@ -1143,7 +1186,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       });
     });
 
-    return { collections: importedCollections, notes: importedNotes };
+    if (data.htmlDocuments !== undefined && !Array.isArray(data.htmlDocuments)) throw new Error('Invalid HTML documents');
+    if ((data.htmlDocuments || []).length > MAX_BACKUP_NOTES) throw new Error('Backup contains too many HTML documents');
+    const htmlDocuments = (data.htmlDocuments || []).map(normalizeHtmlDocument);
+    if (new Set(htmlDocuments.map(doc => doc.id)).size !== htmlDocuments.length) throw new Error('Duplicate HTML document IDs');
+    return { collections: importedCollections, notes: importedNotes, htmlDocuments };
   }
 
   async function importBackup(imported) {
@@ -1151,6 +1198,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     if (libraryMutationInProgress) { toast('请等待备份导入或集合删除完成'); return; }
     libraryMutationInProgress = true;
     try {
+      if (htmlLibrary && !await htmlLibrary.prepareImport()) { toast('HTML 页面数据尚未确认保存'); return; }
       if (!await flushActive()) return;
       const collectionMap = new Map(collections.map(collection => [collection.id, collection]));
       const collectionByName = new Map(collections.map(collection => [collection.name.toLocaleLowerCase(), collection]));
@@ -1177,11 +1225,15 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       setSaveState('IMPORTING', 'saving');
 
-      const tx = db.transaction([STORE, COLLECTIONS_STORE], 'readwrite');
+      const tx = db.transaction([STORE, COLLECTIONS_STORE, HTML_STORE], 'readwrite');
       const noteStore = tx.objectStore(STORE);
       const collectionStore = tx.objectStore(COLLECTIONS_STORE);
       mergedCollections.forEach(collection => collectionStore.put(collection));
       mergedNotes.forEach(note => noteStore.put(note));
+      imported.htmlDocuments.forEach(doc => {
+        const store = tx.objectStore(HTML_STORE), request = store.get(doc.id);
+        request.onsuccess = () => store.put({ ...doc, revision: (request.result?.revision ?? 0) + 1 });
+      });
 
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
@@ -1191,6 +1243,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
       collections = mergedCollections;
       notes = mergedNotes;
+      if (htmlLibrary) await htmlLibrary.reload();
       imported.notes.forEach(note => { failedNoteSaves.delete(note.id); noteSaveVersions.delete(note.id); });
       if (!activeId && notes.length) openTab(sortNotes(notes)[0].id);
       tabs = tabs.filter(tab => notes.some(note => note.id === tab.id) || filePreviews.has(tab.id));
@@ -1645,6 +1698,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       e.stopPropagation();
       const files = Array.from(e.dataTransfer?.files || []);
       resetFileDrag();
+      if (htmlLibrary && (htmlLibrary.isOpen() || (files.length === 1 && /\.html?$/i.test(files[0].name)))) {
+        if (files.length !== 1) { toast('请一次拖入一个 HTML 文件'); return; }
+        htmlLibrary.openFile(files[0]);
+        return;
+      }
       openFilePreview(files);
     }, true);
 
@@ -1734,6 +1792,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     setupPWA();
     try {
       db = await openDB();
+      htmlLibrary = createHtmlLibrary({ readAll: htmlReadAll, write: htmlWrite, remove: htmlDelete, toast, uid, beforeOpen: flushActive });
       collections = await idbGetAllCollections();
       notes = (await idbGetAll()).map(note => {
         const normalized = normalizeNote(note);

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build-pages.mjs",
-    "test": "node --test tests/browser-path.test.mjs tests/collection-model.test.mjs tests/file-io.test.mjs tests/text-edit.test.mjs tests/raw-document.test.mjs tests/live-clipboard.test.mjs tests/live-table.test.mjs tests/markdown.test.mjs tests/note-model.test.mjs",
+    "test": "node --test tests/browser-path.test.mjs tests/collection-model.test.mjs tests/file-io.test.mjs tests/text-edit.test.mjs tests/raw-document.test.mjs tests/live-clipboard.test.mjs tests/html-library.test.mjs tests/live-table.test.mjs tests/markdown.test.mjs tests/note-model.test.mjs",
     "test:dist": "node --test tests/pages-build.test.mjs",
     "test:e2e": "node --test tests/*.e2e.mjs",
     "test:live-edit": "node --test tests/markdown-live-edit.e2e.mjs",

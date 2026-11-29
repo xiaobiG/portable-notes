@@ -248,7 +248,7 @@ test('IndexedDB v1 升级到 v2 后旧笔记无损进入未分类', async () => 
   }
 });
 
-test('v4 备份包含集合且笔记保留集合引用', async () => {
+test('v5 备份包含集合且笔记保留集合引用', async () => {
   await withPage(async ({ page }) => {
     await page.locator('#addCollectionBtn').click();
     await page.locator('#collectionNameInput').fill('Archive');
@@ -261,7 +261,7 @@ test('v4 备份包含集合且笔记保留集合引用', async () => {
     await page.locator('#exportBtn').click();
     const download = await downloadPromise;
     const payload = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
-    assert.equal(payload.version, 4);
+    assert.equal(payload.version, 5);
     assert.equal(payload.collections.length, 1);
     assert.equal(payload.collections[0].name, 'Archive');
     assert.equal(payload.notes.some(note => note.collectionId === payload.collections[0].id), true);
@@ -468,7 +468,7 @@ test('旧 Service Worker 缓存的 core 不会与新版 HTML 混用', async () =
   try {
     await page.route('**/assets/vendor/portable-notes-core.js*', async route => {
       const requestUrl = new globalThis.URL(route.request().url());
-      if (requestUrl.searchParams.get('v') === '7') {
+      if (requestUrl.searchParams.get('v') === '8') {
         await route.continue();
         return;
       }
