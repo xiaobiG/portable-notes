@@ -150,7 +150,12 @@ async function visibleTable(page, message) {
   // Both native tables and accessible editor grids represent the same user
   // contract; avoid tying the test to a particular editor framework.
   const table = page.locator('#editorMain').locator('table, [role="table"], [role="grid"]').first();
-  assert.equal(await table.isVisible(), true, message);
+  try {
+    await table.waitFor({ state: 'visible', timeout: 5000 });
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    assert.fail(message);
+  }
   return table;
 }
 
@@ -544,6 +549,7 @@ test('右键插入行拥有单独的撤销记录，并可按编辑顺序重做',
   const edited = original.replace('| 甲 |', '| 甲新 |');
   const expanded = edited.replace('| 乙 | 二 |', '|  |  |\r| 乙 | 二 |');
   const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  const redoKey = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y';
   await withNote(original, async page => {
     const table = page.locator('.live-table table');
     await bodyCell(table, 0, 0).click();
@@ -559,8 +565,8 @@ test('右键插入行拥有单独的撤销记录，并可按编辑顺序重做',
     await page.keyboard.press(`${modifier}+z`);
     assert.equal(await exportNote(page), original);
     for (const expected of [edited, expanded]) {
-      await page.locator('#liveEditor .cm-content').focus();
-      await page.keyboard.press(`${modifier}+Shift+z`);
+      await bodyCell(table, 0, 0).click();
+      await page.keyboard.press(redoKey);
       assert.equal(await exportNote(page), expected);
     }
   });

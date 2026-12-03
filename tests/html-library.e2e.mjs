@@ -16,16 +16,21 @@ test.after(async () => { if (browser) await browser.close(); if (server) await s
 async function openLibrary(page) { await page.locator('#htmlLibraryOpenBtn').click(); await page.locator('#htmlLibrary').waitFor({state:'visible'}); }
 async function create(page, title, source) { await page.locator('#htmlCreateBtn').click(); await page.locator('#htmlTitle').fill(title); await page.locator('#htmlSource').fill(source); }
 async function run(page) { await page.locator('#htmlRunBtn').click(); await page.locator('#htmlFrameHost iframe').waitFor({state:'visible'}); }
-async function waitForHtmlRecord(page, title, source) {
-  await page.waitForFunction(({ title, source }) => new Promise(resolve => {
+async function waitForHtmlRecord(page, title, source, storage) {
+  await page.waitForFunction(({ title, source, storage }) => new Promise(resolve => {
     const open = indexedDB.open('portable-notes-db');
     open.onerror = () => resolve(false);
     open.onsuccess = () => {
       const db = open.result, request = db.transaction('html-documents').objectStore('html-documents').getAll();
-      request.onsuccess = () => { const found = request.result.some(doc => doc.title === title && doc.source === source); db.close(); resolve(found); };
+      request.onsuccess = () => {
+        const found = request.result.some(doc => doc.title === title && doc.source === source &&
+          (storage === undefined || JSON.stringify(doc.storage) === JSON.stringify(storage)));
+        db.close();
+        resolve(found);
+      };
       request.onerror = () => { db.close(); resolve(false); };
     };
-  }), { title, source });
+  }), { title, source, storage });
 }
 async function backup(page) {
   const pending = page.waitForEvent('download');
@@ -83,10 +88,17 @@ test('离线单文件可预览和保存 HTML 页面数据', async () => {
  try {
   await context.setOffline(true); await page.goto(pathToFileURL(process.cwd()+'/dist/standalone/portable-notes.html').href,{waitUntil:'load'});
   await openLibrary(page);await create(page,'离线页面',source);await run(page);
-  await page.frameLocator('#htmlFrameHost iframe').locator('#save').click();
-  await page.waitForFunction(()=>document.querySelector('#htmlSaveStatus')?.textContent==='已保存');
-  await page.locator('#htmlSourceBtn').click();await run(page);
-  assert.equal(await page.frameLocator('#htmlFrameHost iframe').locator('#value').textContent(),'已保存');
+  const frame = page.locator('#htmlFrameHost iframe');
+  const child = page.frameLocator('#htmlFrameHost iframe');
+  const value = child.locator('#value');
+  await value.filter({ hasText: '空' }).waitFor({ timeout: 5000 });
+  await child.locator('#save').click();
+  await waitForHtmlRecord(page, '离线页面', source, [['value', '已保存']]);
+  await page.locator('#htmlSourceBtn').click();
+  await frame.waitFor({ state: 'detached', timeout: 5000 });
+  await run(page);
+  await value.filter({ hasText: '已保存' }).waitFor({ timeout: 5000 });
+  assert.equal(await value.textContent(), '已保存');
  } finally {await context.close();}
 });
 
