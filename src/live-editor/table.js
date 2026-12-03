@@ -100,21 +100,25 @@ function serializeTable(rows, aligns) {
   const sep = rows[0].map((_, i) => aligns[i] === 'left' ? ':---' : aligns[i] === 'right' ? '---:' : aligns[i] === 'center' ? ':---:' : '---');
   return [line(rows[0]), '| ' + sep.join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n');
 }
-// Locate original cell spans without rewriting surrounding separators or whitespace.
-function cellSpan(raw, row, column) {
-  const lines = raw.split('\n'); const lineIndex = row === 0 ? 0 : row + 1;
-  const line = lines[lineIndex]; if (line == null) return null;
+function cellSegments(line) {
   const delimiters = [];
   for (let i = 0; i < line.length; i++) if (line[i] === '|') {
     let slashes = 0; for (let j = i - 1; j >= 0 && line[j] === '\\'; j--) slashes++;
     if (slashes % 2 === 0) delimiters.push(i);
   }
   const borders = [-1, ...delimiters, line.length];
-  let segments = [];
+  const segments = [];
   for (let i = 0; i < borders.length - 1; i++) segments.push([borders[i] + 1, borders[i + 1]]);
   if (delimiters.length && !line.slice(0, delimiters[0]).trim()) segments.shift();
   if (delimiters.length && !line.slice(delimiters.at(-1) + 1).trim()) segments.pop();
-  const segment = segments[column]; if (!segment) return null;
+  return segments;
+}
+
+// Locate original cell spans without rewriting surrounding separators or whitespace.
+function cellSpan(raw, row, column) {
+  const lines = raw.split('\n'); const lineIndex = row === 0 ? 0 : row + 1;
+  const line = lines[lineIndex]; if (line == null) return null;
+  const segment = cellSegments(line)[column]; if (!segment) return null;
   const part = line.slice(...segment), left = part.match(/^\s*/)[0].length, right = part.match(/\s*$/)[0].length;
   const prefix = lines.slice(0, lineIndex).reduce((n, s) => n + s.length + 1, 0);
   const from = prefix + segment[0] + left;
@@ -157,19 +161,18 @@ function sourceEdits(info, edits) {
   }
   return result;
 }
-function patchExpandedTable(info, before, after) {
+function patchExpandedTable(info, before, after, targetIndex) {
   const oldWidth=before[0]?.length || 0, width=after[0]?.length || 0;
+  const candidates = (start, end) => targetIndex === undefined
+    ? Array.from({ length: end - start }, (_, offset) => start + offset)
+    : targetIndex >= start && targetIndex < end ? [targetIndex] : [];
   if(oldWidth>1 && after.length===before.length && width===oldWidth-1) {
-    for(let removed=0;removed<oldWidth;removed++) {
+    for(const removed of candidates(0, oldWidth)) {
       if(!after.every((row,r)=>row.every((cell,c)=>cell.eq(before[r][c<removed?c:c+1])))) continue;
       const lines=info.raw.split('\n'), edits=[];
       for(let r=-1;r<before.length;r++) {
         const lineIndex=r===-1?1:r===0?0:r+1,line=lines[lineIndex];if(line==null)return null;
-        const pipes=[];for(let i=0;i<line.length;i++)if(line[i]==='|'){let n=0;for(let j=i-1;j>=0&&line[j]==='\\';j--)n++;if(n%2===0)pipes.push(i);}
-        const boundaries=[-1,...pipes,line.length],segments=[];
-        for(let i=0;i<boundaries.length-1;i++)segments.push([boundaries[i]+1,boundaries[i+1]]);
-        if(pipes.length&&!line.slice(0,pipes[0]).trim())segments.shift();
-        if(pipes.length&&!line.slice(pipes.at(-1)+1).trim())segments.pop();
+        const segments = cellSegments(line);
         if (!segments.length || segments.length > oldWidth) return null;
         // GFM pads short rows with implicit empty cells. Deleting one of
         // those cells needs no source edit; deleting the sole explicit cell
@@ -179,19 +182,25 @@ function patchExpandedTable(info, before, after) {
         if (segments.length === 1) {
           const span = cellSpan(info.raw, r, 0);
           if (!span || r < 0) return null;
-          edits.push({from:span.from,to:span.to});
+          const [left, right] = segments[0];
+          const rowMarker = (left === 0 ? '| ' : '') + (right === line.length ? ' |' : '');
+          edits.push({from:span.from,to:span.to,insert:rowMarker});
           continue;
         }
         const last=removed===segments.length-1;
-        const from=last?segments[removed-1][1]:segments[removed][0];
-        const to=last?segments[removed][1]:segments[removed+1][0];
+        const [left, right] = segments[removed];
+        const from = last && right < line.length ? segments[removed - 1][1] : left;
+        const to = last ? right : segments[removed + 1][0] - (left === 0 ? 1 : 0);
         edits.push({from:start+from,to:start+to});
+        if (width === 1 && !last && segments[1][1] === line.length) {
+          edits.push({ from: start + line.trimEnd().length, insert: ' |' });
+        }
       }
       return sourceEdits(info, edits);
     }
   }
   if(oldWidth && after.length===before.length-1 && width===oldWidth) {
-    for(let removed=1;removed<before.length;removed++) {
+    for(const removed of candidates(1, before.length)) {
       if(!after.every((row,r)=>row.every((cell,c)=>cell.eq(before[r<removed?r:r+1][c])))) continue;
       const lines=info.raw.split('\n'), lineIndex=removed+1;
       let start=lines.slice(0,lineIndex).reduce((n,line)=>n+line.length+1,0);
@@ -204,7 +213,7 @@ function patchExpandedTable(info, before, after) {
       before.some(row=>row.length!==oldWidth) || after.some(row=>row.length!==width)) return null;
   // Preserve existing row spelling when one row is inserted in the middle.
   if (after.length===before.length+1 && width===oldWidth) {
-    for (let insertAt=1; insertAt<after.length; insertAt++) {
+    for (const insertAt of candidates(1, after.length)) {
       const same=before.every((row,r)=>row.every((cell,c)=>cell.eq(after[r<insertAt?r:r+1][c])));
       if (!same) continue;
       const lines=info.raw.split('\n');
@@ -215,24 +224,31 @@ function patchExpandedTable(info, before, after) {
     }
   }
   if(after.length===before.length && width===oldWidth+1) {
-    for(let insertAt=0;insertAt<width;insertAt++) {
+    for(const insertAt of candidates(0, width)) {
       const same=before.every((row,r)=>row.every((cell,c)=>cell.eq(after[r][c<insertAt?c:c+1])));
       if(!same) continue;
       const lines=info.raw.split('\n'), edits=[];
       for(let r=-1;r<before.length;r++) {
         const lineIndex=r===-1?1:r===0?0:r+1, line=lines[lineIndex]; if(line==null) return null;
-        const start=lines.slice(0,lineIndex).reduce((n,s)=>n+s.length+1,0), pipes=[];
-        for(let i=0;i<line.length;i++) if(line[i]==='|') {let slashes=0;for(let j=i-1;j>=0&&line[j]==='\\';j--)slashes++;if(slashes%2===0)pipes.push(i);}
-        const leading=pipes.length && !line.slice(0,pipes[0]).trim(), value=r===-1?'---':serializeCell(after[r][insertAt]);
-        let pos, addition;
-        if(insertAt===0&&!leading) {pos=0;addition=value+' | ';}
-        else if(insertAt<oldWidth) {const n=leading?insertAt:insertAt-1;if(pipes[n]==null)return null;pos=pipes[n]+1;addition=' '+value+' |';}
-        else {pos=line.trimEnd().length;addition=line.slice(0,pos).endsWith('|')?' '+value+' |':' | '+value;}
-        edits.push({from:start+pos,insert:addition});
+        const start = lines.slice(0, lineIndex).reduce((length, row) => length + row.length + 1, 0);
+        const segments = cellSegments(line);
+        const value = r === -1 ? '---' : serializeCell(after[r][insertAt]);
+        const segment = segments[insertAt];
+        if (segment) {
+          const [position] = segment;
+          const insert = position === 0 ? (value || '| ') + ' | ' : ' ' + value + ' |';
+          edits.push({ from: start + position, insert });
+        } else if (value || segments.length === oldWidth) {
+          const position = line.trimEnd().length;
+          const hasClosingPipe = segments.at(-1)?.[1] < position;
+          const cells = [...Array(insertAt - segments.length).fill(''), value].join(' | ');
+          edits.push({ from: start + position, insert: (hasClosingPipe ? ' ' : ' | ') + cells + ' |' });
+        }
       }
       return sourceEdits(info, edits);
     }
   }
+  if (targetIndex !== undefined) return null;
   const edits=[], lines=info.raw.split('\n');
   for (let r=0; r<before.length; r++) {
     const missing=before[r].findIndex((_cell,c)=>!cellSpan(info.raw,r,c));

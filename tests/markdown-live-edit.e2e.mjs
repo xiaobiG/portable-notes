@@ -255,17 +255,18 @@ test('L3 在渲染表格中直接编辑单元格，正文和备份同步', async
 
 test('L3 复杂单元格在网格内编辑，其他原文、撤销和刷新保持一致', async () => {
   const original = '前文\r\n\r\n| 操作 | 按键 |\r\n| :--- | ---: |\n| 确认 | <kbd>Enter</kbd> |\r尾文';
+  const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
   await withNote(original, async page => {
     let table = await visibleTable(page, '复杂单元格不能使整张表退回源码');
     let raw = bodyCell(table, 0, 1);
     assert.equal(await raw.textContent(), '<kbd>Enter</kbd>');
     await bodyCell(table, 0, 0).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(lineEnd);
     await page.keyboard.insertText('操作');
     const adjacent = original.replace('| 确认 |', '| 确认操作 |');
     assert.equal(await exportNote(page), adjacent, '编辑相邻单元格不能改写复杂片段与混合换行');
     await raw.click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(lineEnd);
     await page.keyboard.insertText('!');
     const edited = adjacent.replace('<kbd>Enter</kbd>', '<kbd>Enter</kbd>!');
     assert.equal(await exportNote(page), edited, '复杂片段必须可在该单元格直接编辑');
@@ -276,6 +277,7 @@ test('L3 复杂单元格在网格内编辑，其他原文、撤销和刷新保�
     const bounds = await paragraph.boundingBox();
     await paragraph.click({ position: { x: bounds.width - 5, y: bounds.height / 2 } });
     assert.equal(await page.evaluate(() => document.activeElement?.closest('.live-table') !== null), true, '点击单元格应聚焦表格');
+    await page.keyboard.press(lineEnd);
     await page.keyboard.insertText('!');
     assert.equal(await exportNote(page), edited, '撤销后继续输入不能丢失原始字符');
     await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
@@ -334,19 +336,19 @@ for (const [name, prefix, preamble] of [['引用块', '> ', ''], ['列表', '  '
     const original = preamble + `${prefix}| A | B |\r\n${prefix}| --- | --- |\n${prefix}| 甲 | <kbd>Enter</kbd> |\r${prefix}| 乙 | 二 |`;
     await withNote(original, async page => {
       const table = await visibleTable(page, `${name}表格应可编辑`);
-      await bodyCell(table, 0, 0).click();
-      await page.getByRole('button', { name: '插入行' }).click();
+      await bodyCell(table, 0, 0).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '下方插入行' }).click();
       const added = preamble + `${prefix}| A | B |\r\n${prefix}| --- | --- |\n${prefix}| 甲 | <kbd>Enter</kbd> |\r${prefix}|  |  |\r${prefix}| 乙 | 二 |`;
       assert.equal(await exportNote(page), added, '插入行应生成正确的容器前缀且保留旧原文');
-      await bodyCell(table, 1, 0).click();
-      await page.getByRole('button', { name: '删除行' }).click();
+      await bodyCell(table, 1, 0).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '删除此行' }).click();
       assert.equal(await exportNote(page), original, '删除该行应还原混合行尾和原始内容');
-      await bodyCell(table, 0, 0).click();
-      await page.getByRole('button', { name: '插入列' }).click();
+      await bodyCell(table, 0, 0).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '右侧插入列' }).click();
       const withColumn = preamble + `${prefix}| A |  | B |\r\n${prefix}| --- | --- | --- |\n${prefix}| 甲 |  | <kbd>Enter</kbd> |\r${prefix}| 乙 |  | 二 |`;
       assert.equal(await exportNote(page), withColumn);
-      await bodyCell(table, 0, 1).click();
-      await page.getByRole('button', { name: '居中' }).click();
+      await bodyCell(table, 0, 1).click({ button: 'right' });
+      await page.getByRole('menuitemradio', { name: '列居中' }).click();
       assert.equal(await exportNote(page), withColumn.replace('| --- | --- | --- |', '| --- | :---: | --- |'));
     });
   });
@@ -445,17 +447,18 @@ test('L5 粘贴超出表格范围时扩展网格并可一次撤销', async () =>
   });
 });
 
-test('L3 表格工具栏可插入行列、设置对齐并保存', async () => {
+test('L3 单元格右键菜单可插入行列、设置对齐并保存', async () => {
   await withNote(source, async page => {
     const table = await visibleTable(page, '表格应可编辑');
-    await bodyCell(table, 0, 0).click();
-    await page.getByRole('button', { name: '插入行' }).click();
+    await bodyCell(table, 0, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '下方插入行' }).click();
     assert.deepEqual(markdownTableRows(await exportNote(page)).rows, [['甲', '一'], ['', ''], ['乙', '二']]);
-    await bodyCell(table, 0, 0).click();
-    await page.getByRole('button', { name: '插入列' }).click();
+    await bodyCell(table, 2, 1).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '左侧插入列' }).click();
     assert.deepEqual(markdownTableRows(await exportNote(page)).header, ['项目', '', '数值']);
-    await bodyCell(table, 0, 1).click();
-    await page.getByRole('button', { name: '居中' }).click();
+    await bodyCell(table, 0, 1).click({ button: 'right' });
+    await page.getByRole('menuitemradio', { name: '列居中' }).click();
+    assert.equal(await bodyCell(table, 0, 1).evaluate(cell => getComputedStyle(cell).textAlign), 'center');
     const saved = await exportNote(page);
     const parsed = marked.lexer(saved).find(token => token.type === 'table');
     assert.deepEqual(parsed.align, [null, 'center', null]);
@@ -463,6 +466,149 @@ test('L3 表格工具栏可插入行列、设置对齐并保存', async () => {
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('#noteList .note-item', { hasText: title }).click();
     assert.equal(await exportNote(page), saved);
+    assert.equal(await bodyCell(table, 0, 1).evaluate(cell => getComputedStyle(cell).textAlign), 'center');
+  });
+});
+
+test('右键只删除命中的表格列，重复列保留正确对齐，撤销恢复混合换行', async () => {
+  const first = '| 一 | 二 |\n| --- | --- |\n| x | y |';
+  const second = '| 同名 | 同名 |\r\n| :--- | ---: |\n| 甲 | 甲 |\r| 乙 | 乙 |';
+  const original = `${first}\n\n分隔段落\n\n${second}\n\n后文`;
+  await withNote(original, async page => {
+    const tables = page.locator('.live-table table');
+    await bodyCell(tables.first(), 0, 0).click();
+    await bodyCell(tables.last(), 0, 1).click({ button: 'right' });
+    assert.equal(await page.getByRole('menuitemradio', { name: '列右对齐' }).getAttribute('aria-checked'), 'true');
+    assert.equal(await bodyCell(tables.last(), 0, 1).evaluate(cell => getComputedStyle(cell).textAlign), 'right');
+    await page.getByRole('menuitem', { name: '删除此列' }).click();
+    const updated = `${first}\n\n分隔段落\n\n| 同名 |\r\n| :--- |\n| 甲 |\r| 乙 |\n\n后文`;
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+    assert.equal(await exportNote(page), original);
+    await bodyCell(tables.last(), 0, 1).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除此列' }).click();
+    assert.equal(await exportNote(page), updated);
+
+    await tables.last().locator('th').click({ button: 'right' });
+    assert.equal(await page.getByRole('menuitem', { name: '上方插入行' }).isDisabled(), true);
+    assert.equal(await page.getByRole('menuitem', { name: '删除此行' }).isDisabled(), true);
+    assert.equal(await page.getByRole('menuitem', { name: '删除此列' }).isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await bodyCell(tables.last(), 0, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除此行' }).click();
+    await bodyCell(tables.last(), 0, 0).click({ button: 'right' });
+    assert.equal(await page.getByRole('menuitem', { name: '删除此行' }).isDisabled(), true);
+  });
+});
+
+test('正文右键在点中的完整段落后建表，文字选区保留原生菜单', async () => {
+  const original = '光标原位置\n\n目标段落第一行\n目标段落第二行\n\n后文';
+  await withNote(original, async page => {
+    const line = text => page.locator('#liveEditor .cm-line', { hasText: text });
+    await line('光标原位置').click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
+    await page.keyboard.press('Shift+ArrowRight');
+    const native = await line('光标原位置').evaluate(element => element.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    assert.equal(native, true);
+    assert.equal(await page.getByRole('menu').count(), 0);
+    await page.keyboard.press('ArrowLeft');
+    await line('目标段落第一行').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建表格…' }).click();
+    await page.locator('#insertTableForm button[type=submit]').click();
+    const saved = await exportNote(page);
+    assert.match(saved, /^光标原位置\n\n目标段落第一行\n目标段落第二行\n\n\| 表头 1 \|/);
+    assert.match(saved, /\|\n\n后文$/);
+  });
+});
+
+test('源码模式建表保留所选正文与原有混合换行，可以撤销', async () => {
+  const original = '段落\r\n续行\n\n后文\r末尾';
+  await withNote(original, async page => {
+    await page.locator('#editModeBtn').click();
+    const editor = page.locator('#editorText');
+    await editor.evaluate(element => { element.focus(); element.setSelectionRange(0, 2); });
+    await page.getByRole('button', { name: '编辑操作' }).click();
+    await page.getByRole('menuitem', { name: '新建表格…' }).click();
+    await page.locator('#insertTableForm button[type=submit]').click();
+    const saved = await exportNote(page);
+    assert.match(saved, /^段落\r\n续行\r\n\r\n\| 表头 1 \|/);
+    assert.match(saved, /\|\n\n后文\r末尾$/);
+    await editor.focus();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+    assert.equal(await exportNote(page), original);
+  });
+});
+
+test('右键插入行拥有单独的撤销记录，并可按编辑顺序重做', async () => {
+  const original = '表前\r\n\r\n| A | B |\r\n| :--- | ---: |\n| 甲 | 一 |\r| 乙 | 二 |\n\n尾文';
+  const edited = original.replace('| 甲 |', '| 甲新 |');
+  const expanded = edited.replace('| 乙 | 二 |', '|  |  |\r| 乙 | 二 |');
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await withNote(original, async page => {
+    const table = page.locator('.live-table table');
+    await bodyCell(table, 0, 0).click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+    await page.keyboard.insertText('新');
+    await bodyCell(table, 1, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '上方插入行' }).click();
+    assert.deepEqual(await bodyRows(table), [['甲新', '一'], ['', ''], ['乙', '二']]);
+
+    await page.keyboard.press(`${modifier}+z`);
+    assert.equal(await exportNote(page), edited);
+    await bodyCell(table, 0, 0).click();
+    await page.keyboard.press(`${modifier}+z`);
+    assert.equal(await exportNote(page), original);
+    for (const expected of [edited, expanded]) {
+      await page.locator('#liveEditor .cm-content').focus();
+      await page.keyboard.press(`${modifier}+Shift+z`);
+      assert.equal(await exportNote(page), expected);
+    }
+  });
+});
+
+test('代码块、列表、引用及单元格链接和图片保留浏览器右键入口', async () => {
+  const original = [
+    '```\n代码段\n```', '- 列表项', '> 引用段',
+    '| 链接 | 图片 |\n| --- | --- |\n| [单元格链接](./guide.md) | ![示例](assets/icons/icon-192.png) |'
+  ].join('\n\n');
+  await withNote(original, async page => {
+    const line = text => page.locator('#liveEditor .cm-line', { hasText: text });
+    const targets = [line('代码段'), line('列表项'), line('引用段'),
+      page.locator('.live-table a', { hasText: '单元格链接' }), page.getByRole('img', { name: '示例' })];
+    for (const target of targets) {
+      const nativeAllowed = await target.evaluate(element => {
+        const { left, top, height } = element.getBoundingClientRect();
+        return element.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true, cancelable: true, clientX: left + 8, clientY: top + height / 2
+        }));
+      });
+      assert.equal(nativeAllowed, true);
+      assert.equal(await page.getByRole('menu').count(), 0);
+    }
+    assert.equal(await exportNote(page), original);
+  });
+});
+
+test('长文滚动后右键尾部表格，菜单留在视口内且只改命中的表格', async () => {
+  const first = '| 顶部表格 | 数值 |\n| --- | --- |\n| 保留 | 1 |';
+  const middle = Array.from({ length: 150 }, (_, index) => `第 ${index + 1} 段。用足够多的段落让两张表无法同时显示。`).join('\n\n');
+  const last = '| 尾部表格 | 数值 |\n| --- | ---: |\n| 末行 | 2 |';
+  const original = [first, middle, last].join('\n\n');
+  await withNote(original, async page => {
+    await page.locator('.live-table td', { hasText: '保留' }).click();
+    const scroller = page.locator('#liveEditor .cm-scroller');
+    await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    const lastCell = page.locator('.live-table td', { hasText: '末行' });
+    await lastCell.click({ button: 'right' });
+    assert.ok(await scroller.evaluate(element => element.scrollTop > element.clientHeight));
+    const menu = page.getByRole('menu', { name: '表格操作' });
+    assert.equal(await menu.evaluate(element => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+    }), true);
+    await menu.getByRole('menuitem', { name: '右侧插入列' }).click();
+    const expanded = '| 尾部表格 |  | 数值 |\n| --- | --- | ---: |\n| 末行 |  | 2 |';
+    assert.equal(await exportNote(page), [first, middle, expanded].join('\n\n'));
   });
 });
 
@@ -484,8 +630,8 @@ test('L4 在混合行尾的表格插入列，不改写原有行尾', async () =>
   const original = '| A | B |\r\n| --- | --- |\n| 甲 | 一 |\r| 乙 | 二 |\r\n';
   await withNote(original, async page => {
     const table = await visibleTable(page, '混合行尾表格应可编辑');
-    await bodyCell(table, 0, 0).click();
-    await page.getByRole('button', { name: '插入列' }).click();
+    await bodyCell(table, 0, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '右侧插入列' }).click();
     const result = await exportNote(page);
     assert.deepEqual(result.match(/\r\n|\r|\n/g), ['\r\n', '\n', '\r', '\r\n']);
     assert.deepEqual(markdownTableRows(result), { header: ['A', '', 'B'], rows: [['甲', '', '一'], ['乙', '', '二']] });
@@ -495,11 +641,11 @@ test('L4 在混合行尾的表格插入列，不改写原有行尾', async () =>
 test('L3 删除表格行列并保留其他单元格', async () => {
   await withNote(source, async page => {
     const table = await visibleTable(page, '表格应可编辑');
-    await bodyCell(table, 0, 0).click();
-    await page.getByRole('button', { name: '删除行' }).click();
+    await bodyCell(table, 0, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除此行' }).click();
     assert.deepEqual(markdownTableRows(await exportNote(page)), { header: ['项目', '数值'], rows: [['乙', '二']] });
-    await bodyCell(table, 0, 0).click();
-    await page.getByRole('button', { name: '删除列' }).click();
+    await bodyCell(table, 0, 0).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除此列' }).click();
     assert.deepEqual(markdownTableRows(await exportNote(page)), { header: ['数值'], rows: [['二']] });
   });
 });
@@ -720,8 +866,8 @@ test('L3 缺列行所在表格可删除已有列或缺失列', async () => {
   ]) {
     await withNote(original, async page => {
       const table = await visibleTable(page, '缺列的表格应可编辑');
-      await bodyCell(table, 0, scenario.column).click();
-      await page.getByRole('button', { name: '删除列' }).click();
+      await bodyCell(table, 0, scenario.column).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '删除此列' }).click();
       assert.deepEqual(markdownTableRows(await exportNote(page)), { header: scenario.header, rows: scenario.rows });
     });
   }

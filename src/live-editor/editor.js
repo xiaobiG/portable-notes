@@ -1,18 +1,25 @@
 import { EditorState, StateField, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, WidgetType, ViewPlugin, keymap } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { history, undo, redo, defaultKeymap, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { EditorState as PMState, Plugin, TextSelection } from 'prosemirror-state';
 import { EditorView as PMView, Decoration as PMDecoration, DecorationSet } from 'prosemirror-view';
 import { keymap as pmKeymap } from 'prosemirror-keymap';
 import { baseKeymap } from 'prosemirror-commands';
-import { tableEditing, goToNextCell, addRowAfter, addColumnAfter, deleteRow, deleteColumn } from 'prosemirror-tables';
+import { TableMap, tableEditing, goToNextCell, addRowBefore, addRowAfter, addColumnBefore, addColumnAfter, deleteRow, deleteColumn } from 'prosemirror-tables';
 import { displayText } from '../text-edit.js';
 import { rawDocument, rawDocumentField, rawDocumentHistory, setRawDocumentEffect } from './raw-document.js';
 import { classifyClipboard, gridToMarkdown } from './clipboard.js';
 import { schema, matrix, tableNode, cellSpan, patchCells, patchExpandedTable, tablesIn } from './table.js';
 import { nestedTableSource, mapNestedChanges } from './nested-table.js';
+
+const structureIndex = 'tableStructureIndex';
+const structureCommands = {
+  'row-before': addRowBefore, 'row-after': addRowAfter,
+  'column-before': addColumnBefore, 'column-after': addColumnAfter,
+  'delete-row': deleteRow, 'delete-column': deleteColumn
+};
 
 function cellPosition(selection) {
   const position = selection.$from;
@@ -44,19 +51,20 @@ function parsedTables(state) {
   return result;
 }
 
-// A plain-text cell can be mapped exactly back to its source spelling.
-// More complex cells remain directly editable, but are not decorated until a
-// lossless mapping for their inline markup exists.
-function tableMathDecorations(widget, state) {
+function tableDecorations(widget, state) {
   const table = state.doc.firstChild, decorations = [];
   if (!table) return DecorationSet.empty;
   table.forEach((row, rowOffset, rowIndex) => row.forEach((cell, cellOffset, column) => {
+    const cellStart = 2 + rowOffset + cellOffset;
+    const align = widget.info.token.align[column];
+    if (align) decorations.push(PMDecoration.node(cellStart, cellStart + cell.nodeSize, { style: `text-align:${align}` }));
+    // Only render math when the cell text maps losslessly to the source.
     if (cell.childCount !== 1 || cell.firstChild.childCount !== 1) return;
     const text = cell.firstChild.firstChild;
     if (!text.isText || text.marks.length) return;
     const span = cellSpan(widget.info.raw, rowIndex, column);
     if (!span || widget.info.raw.slice(span.from, span.to) !== text.text) return;
-    const start = 1 + rowOffset + 1 + cellOffset + 2;
+    const start = cellStart + 2;
     const pattern = /(?<!\\)\$\$([^$\n]+?)(?<!\\)\$\$|(?<![\\$])\$(?!\$)([^$\n]+?)(?<!\\)\$(?!\$)/g;
     for (const match of text.text.matchAll(pattern)) {
       const display = match[1] !== undefined, expression = (match[1] ?? match[2]).trim();
@@ -99,7 +107,7 @@ class TableWidget extends WidgetType {
         'Shift-Tab': goToNextCell(-1)
       }),
       pmKeymap(baseKeymap),
-      new Plugin({ props: { decorations(state) { return tableMathDecorations(widget, state); } } }),
+      new Plugin({ props: { decorations(state) { return tableDecorations(widget, state); } } }),
       new Plugin({ props: {
         handlePaste(view, event) { return widget.owner.handleTablePaste(widget, view, event); },
         handleDOMEvents: {
@@ -120,7 +128,8 @@ class TableWidget extends WidgetType {
       if (!transaction.docChanged) { widget.view.updateState(next); return; }
       const before = matrix(previous.doc.firstChild), after = matrix(next.doc.firstChild);
       const localInfo = { ...widget.info, to: widget.info.from + widget.info.raw.length };
-      let patches = patchCells(localInfo, before, after) || patchExpandedTable(localInfo, before, after);
+      const index = transaction.getMeta(structureIndex);
+      let patches = patchCells(localInfo, before, after) || patchExpandedTable(localInfo, before, after, index);
       if (!patches || widget.owner.view.state.doc.sliceString(widget.info.from, widget.info.to) !== widget.info.sourceRaw) {
         widget.owner.message('无法安全更新这个表格，请使用源码模式编辑');
         widget.view.updateState(previous);
@@ -130,7 +139,9 @@ class TableWidget extends WidgetType {
         if (widget.info.nested) patches = mapNestedChanges(widget.info, patches);
         widget.view.updateState(next);
         widget.owner.internalTable = widget;
-        widget.owner.view.dispatch({ changes: patches, userEvent: 'input.table' });
+        widget.owner.view.dispatch({ changes: patches, userEvent: 'input.table',
+          annotations: index === undefined ? undefined : isolateHistory.of('full') });
+        if (before[0].length !== after[0].length) widget.view?.updateState(next);
       } catch (error) {
         widget.view.updateState(previous);
         widget.owner.message('表格更新失败，原文未改变');
@@ -138,14 +149,7 @@ class TableWidget extends WidgetType {
       } finally { widget.owner.internalTable = null; }
     } });
     wrap.addEventListener('focusin', () => { this.owner.activeTable = this; });
-    this.applyAlignment();
     return wrap;
-  }
-
-  applyAlignment() {
-    this.view?.dom.querySelectorAll('tr').forEach(row => [...row.children].forEach((cell, index) => {
-      cell.style.textAlign = this.info.token.align[index] || 'left';
-    }));
   }
 
   destroy() {
@@ -387,7 +391,10 @@ export class LiveEditor {
           this.callbacks.onChange?.(this.current.id, update.state.field(rawDocumentField).raw);
         }
       }),
-      EditorView.domEventHandlers({ paste: event => this.handlePaste(event) })
+      EditorView.domEventHandlers({
+        focus: () => { this.activeTable = null; },
+        paste: event => this.handlePaste(event)
+      })
     ];
     this.view = new EditorView({ parent, state: this.createState('') });
   }
@@ -419,6 +426,26 @@ export class LiveEditor {
   redo() { return redo(this.view); }
   selection() { return this.view.state.selection.main; }
   setSelection(from, to) { this.view.dispatch({ selection: { anchor: from, head: to } }); }
+  positionAtPointer(event) {
+    return this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  }
+  tableInsertionPoint(position) {
+    const { state } = this.view;
+    const line = state.doc.lineAt(position);
+    // Parse beyond the clicked line to find the end of its containing block.
+    const tree = ensureSyntaxTree(state, Math.min(state.doc.length, line.to + 4096), 50);
+    if (!tree) return null;
+    let block = tree.resolve(line.from, 1);
+    while (block.parent && block.parent.name !== 'Document') block = block.parent;
+    if (block.name === 'Document') {
+      const previous = block.childBefore(line.from);
+      if (previous?.name === 'FencedCode' &&
+          (previous.firstChild?.from === previous.lastChild?.from || previous.lastChild?.name !== 'CodeMark')) return null;
+      return line.text.trim() ? null : line.from;
+    }
+    if (block.to === tree.length && tree.length !== state.doc.length) return null;
+    return block.name === 'Paragraph' || /^(ATX|Setext)Heading/.test(block.name) ? block.to : null;
+  }
   insertText(text) {
     const { from, to } = this.view.state.selection.main;
     this.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, annotations: isolateHistory.of('full'), userEvent: 'input.paste', scrollIntoView: true });
@@ -527,19 +554,37 @@ export class LiveEditor {
     } catch (error) { event.preventDefault(); this.message(error.message); return true; }
   }
 
-  tableCommand(action) {
-    const table = this.activeTable, view = table?.view, position = view && cellPosition(view.state.selection);
-    if (!view || !position) { this.message('请先选择表格单元格'); return; }
-    if (action === 'add-row') addRowAfter(view.state, view.dispatch);
-    else if (action === 'add-column') addColumnAfter(view.state, view.dispatch);
-    else if (action === 'delete-row') {
-      if (position.row === 0 || view.state.doc.firstChild.childCount <= 2) { this.message('请保留表头和一行正文'); return; }
-      deleteRow(view.state, view.dispatch);
-    } else if (action === 'delete-column') {
-      if (view.state.doc.firstChild.firstChild.childCount <= 1) { this.message('请至少保留一列'); return; }
-      deleteColumn(view.state, view.dispatch);
+  tableActionTarget(element) {
+    const cell = element?.closest('td, th');
+    const table = element
+      ? cell && this.view.state.field(this.tableField).widgets.find(widget => widget.view?.dom.contains(cell))
+      : this.activeTable;
+    const view = table?.view;
+    if (!view) return null;
+    const position = cell ? { row: cell.parentElement.rowIndex, column: cell.cellIndex } : cellPosition(view.state.selection);
+    if (!position) return null;
+    const map = TableMap.get(view.state.doc.firstChild);
+    return { table, ...position, rowCount: map.height, columnCount: map.width,
+      alignment: table.info.token.align[position.column] || 'left' };
+  }
+
+  tableCommand(action, { table, row, column }) {
+    const view = table.view;
+    if (!view || !this.view.state.field(this.tableField).widgets.includes(table)) {
+      this.message('目标表格已变化，请重新打开菜单'); return;
+    }
+    const doc = view.state.doc, node = doc.firstChild, map = TableMap.get(node);
+    if (row >= map.height || column >= map.width || (action === 'row-before' && row === 0) ||
+        (action === 'delete-row' && (row === 0 || map.height <= 2)) ||
+        (action === 'delete-column' && map.width <= 1)) return;
+    const position = map.positionAt(row, column, node) + 2;
+    view.dispatch(view.state.tr.setSelection(TextSelection.near(doc.resolve(position))));
+    if (Object.hasOwn(structureCommands, action)) {
+      const index = action === 'row-after' ? row + 1 : action === 'column-after' ? column + 1 :
+        action === 'row-before' || action === 'delete-row' ? row : column;
+      structureCommands[action](view.state, transaction => view.dispatch(transaction.setMeta(structureIndex, index)));
     } else if (['left', 'center', 'right'].includes(action)) {
-      const lines = table.info.raw.split('\n'), span = cellSpan(lines[1] || '', 0, position.column);
+      const lines = table.info.raw.split('\n'), span = cellSpan(lines[1] || '', 0, column);
       if (!span) { this.message('无法定位表格对齐标记'); return; }
       const dashes = lines[1].slice(span.from, span.to).replace(/:/g, '');
       if (!/^-+$/.test(dashes)) { this.message('表格对齐标记无效'); return; }
@@ -547,11 +592,12 @@ export class LiveEditor {
       const from = table.info.from + lines[0].length + 1;
       this.internalTable = table;
       const change = { from: from + span.from, to: from + span.to, insert };
-      try { this.view.dispatch({ changes: table.info.nested ? mapNestedChanges(table.info, change) : change, userEvent: 'input.table' }); }
+      try { this.view.dispatch({ changes: table.info.nested ? mapNestedChanges(table.info, change) : change,
+        annotations: isolateHistory.of('full'), userEvent: 'input.table' }); }
       finally { this.internalTable = null; }
-      table.applyAlignment();
+      table.view?.updateState(view.state);
     }
-    view.focus();
+    table.view?.focus();
   }
 }
 

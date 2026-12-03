@@ -34,6 +34,7 @@ test('Markdown 拖入为只读临时预览，不进入数据库或备份且刷�
     assert.equal(await page.locator('#titleInput').inputValue(), 'guide.md');
     assert.equal(await page.locator('#titleInput').isDisabled(), true);
     assert.equal(await page.locator('#editorText').getAttribute('readonly'), '');
+    assert.equal(await page.getByRole('button', { name: '编辑操作' }).count(), 0);
     assert.equal(await page.locator('#markdownPreview h1').textContent(), 'Guide');
     assert.equal(await page.locator('#markdownPreview .katex').count(), 1);
     assert.equal(await page.locator('#markdownPreview [onerror]').count(), 0);
@@ -41,6 +42,7 @@ test('Markdown 拖入为只读临时预览，不进入数据库或备份且刷�
     assert.equal(await page.locator('.preview-tab').count(), 1);
     await page.locator('#editModeBtn').click();
     assert.match(await page.locator('#editorText').inputValue(), /# Guide/);
+    assert.equal(await page.getByRole('button', { name: '编辑操作' }).count(), 0);
     const download = page.waitForEvent('download');
     await page.locator('#exportBtn').click();
     const backup = JSON.parse(await fsp.readFile(await (await download).path(), 'utf8'));
@@ -76,6 +78,7 @@ test('TXT 预览显式保存到当前集合，之后可编辑且刷新保留', a
     await page.waitForFunction(() => document.querySelector('#previewBanner').hidden);
     assert.equal(await page.locator('#titleInput').inputValue(), 'notes');
     assert.equal(await page.locator('#editorText').getAttribute('readonly'), null);
+    assert.equal(await page.getByRole('button', { name: '编辑操作' }).count(), 0);
     assert.equal(await page.locator('#moveCollectionSelect option:checked').textContent(), 'Work');
     if (!await page.locator('#editorText').isVisible()) await page.locator('#editModeBtn').click();
     await page.locator('#editorText').fill('edited copy');

@@ -43,8 +43,8 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     editorText: $('#editorText'),
     liveEditor: $('#liveEditor'),
     liveEditorView: $('#liveEditorView'),
-    liveTableToolbar: $('#liveTableToolbar'),
-    insertTableBtn: $('#insertTableBtn'), insertTableDialog: $('#insertTableDialog'), insertTableForm: $('#insertTableForm'),
+    editorActionsBtn: $('#editorActionsBtn'), editorActionsMenu: $('#editorActionsMenu'),
+    insertTableDialog: $('#insertTableDialog'), insertTableForm: $('#insertTableForm'),
     tableRows: $('#tableRows'), tableColumns: $('#tableColumns'), tableError: $('#tableError'), cancelTableBtn: $('#cancelTableBtn'),
     liveModeBtn: $('#liveModeBtn'),
     markdownPreview: $('#markdownPreview'),
@@ -126,6 +126,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   let previewTimer = null;
   let textEditState = null;
   let textComposing = false;
+  let editorActionsInvoker = null;
   let tableInsertion = null;
   let htmlLibrary = null;
   const liveEditor = new window.PortableNotesLiveEditor.LiveEditor(el.liveEditorView, {
@@ -545,6 +546,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     const note = getActive();
     if (record && (textComposing || liveEditor.isComposing())) { toast('请先完成输入法选字'); return; }
     if (textEditState?.conflict && mode !== 'edit') { toast('请先撤销无法安全保存的输入'); return; }
+    closeEditorActions();
     const canLive = note?.format === 'md' && !note.isFilePreview;
     viewMode = mode === 'preview' && note?.format === 'md' ? 'preview'
       : mode === 'live' && canLive ? 'live' : 'edit';
@@ -556,8 +558,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     }
     el.editorText.classList.toggle('hidden', previewing || live);
     el.liveEditor.classList.toggle('hidden', !live);
-    el.liveTableToolbar.hidden = !live;
-    el.insertTableBtn.disabled = !note || note.format !== 'md' || note.isFilePreview || previewing;
+    el.editorActionsBtn.hidden = !canLive || previewing;
     el.markdownPreview.classList.toggle('hidden', !previewing);
     el.liveModeBtn.classList.toggle('active', live);
     el.editModeBtn.classList.toggle('active', viewMode === 'edit');
@@ -691,6 +692,11 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
 
   function closeTabMenu() { document.querySelector('.tab-menu-popover')?.remove(); }
 
+  function positionMenu(menu, x, y) {
+    menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`;
+  }
+
   function renderTabs() {
     const colors = { red: '#d05b5b', orange: '#d8894b', yellow: '#bb9a2f', green: '#57996a', blue: '#5687c5', purple: '#9670ba' };
     el.tabsList.innerHTML = tabs.map(tab => {
@@ -764,8 +770,7 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     menu.innerHTML = `${preview ? '' : `<button type="button" data-action="pin">${tab.pinned ? '取消固定标签' : '固定标签'}</button>`}<button type="button" data-action="close">关闭标签</button><button type="button" data-action="close-others" ${tabs.some(item => !item.pinned && item.id !== id) ? '' : 'disabled'}>关闭其他未固定标签</button><button type="button" data-action="close-all" ${tabs.some(item => !item.pinned) ? '' : 'disabled'}>关闭全部未固定标签</button>${preview ? '' : `<div class="tab-colors" aria-label="标签颜色"><button type="button" data-color="" aria-label="默认颜色" title="默认颜色"></button>${Object.entries(colors).map(([name, color]) => `<button type="button" data-color="${name}" style="--swatch:${color}" aria-label="${name}" title="${name}"></button>`).join('')}</div>`}`;
     document.body.appendChild(menu);
     const rect = button.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, Math.min(pointer?.clientX ?? rect.left, innerWidth - menu.offsetWidth - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(pointer?.clientY ?? (rect.bottom + 4), innerHeight - menu.offsetHeight - 4))}px`;
+    positionMenu(menu, pointer?.clientX ?? rect.left, pointer?.clientY ?? rect.bottom + 4);
     const pinAction = menu.querySelector('[data-action="pin"]');
     if (pinAction) pinAction.onclick = () => {
       tab.pinned = !tab.pinned;
@@ -941,8 +946,117 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
   function insertAtSelection(text) {
     if (viewMode === 'live') { liveEditor.insertText(text); return true; }
     el.editorText.focus();
-    if (!document.execCommand('insertText', false, text)) { toast('无法插入内容，请重试'); return false; }
+    // execCommand preserves native undo but may omit beforeinput.
+    const hint = { start: el.editorText.selectionStart, end: el.editorText.selectionEnd, inputType: 'insertText' };
+    if (textEditState) textEditState.hint = hint;
+    const inserted = document.execCommand('insertText', false, text);
+    if (textEditState?.hint === hint) textEditState.hint = null;
+    if (!inserted) { toast('无法插入内容，请重试'); return false; }
     return true;
+  }
+
+  function closeEditorActions(restoreFocus = false) {
+    if (el.editorActionsMenu.hidden) return;
+    el.editorActionsMenu.hidden = true;
+    el.editorActionsMenu.replaceChildren();
+    el.editorActionsBtn.setAttribute('aria-expanded', 'false');
+    const invoker = editorActionsInvoker;
+    editorActionsInvoker = null;
+    if (restoreFocus) invoker?.focus({ preventScroll: true });
+  }
+
+  function canEditTable() {
+    if (textComposing || liveEditor.isComposing()) { toast('请先完成输入法选字'); return false; }
+    if (viewMode === 'edit' && textEditState?.conflict) { toast('请先撤销无法安全保存的输入'); return false; }
+    return true;
+  }
+
+  function isCurrentEditorContext({ note, mode, revision }) {
+    return getActive() === note && viewMode === mode && editRevision === revision;
+  }
+
+  function openEditorActions(event) {
+    const note = getActive(), mode = viewMode;
+    if (!note || note.format !== 'md' || note.isFilePreview || mode === 'preview') return;
+    const pointer = event.type === 'contextmenu' ? event : null;
+    if (pointer) {
+      // Let the browser handle selected text, links and images.
+      const selection = window.getSelection();
+      if (pointer.defaultPrevented || pointer.target.closest('a, img, button') ||
+          (selection && !selection.isCollapsed && el.liveEditorView.contains(selection.anchorNode))) return;
+    }
+    if (!canEditTable()) return;
+
+    const target = mode === 'live' ? liveEditor.tableActionTarget(pointer?.target) : null;
+    const groups = [];
+    let from = null;
+    if (target) {
+      groups.push([
+        ['row-before', '上方插入行', target.row === 0], ['row-after', '下方插入行'],
+        ['column-before', '左侧插入列'], ['column-after', '右侧插入列']
+      ], [
+        ['delete-row', '删除此行', target.row === 0 || target.rowCount <= 2],
+        ['delete-column', '删除此列', target.columnCount <= 1]
+      ], [['left', '列左对齐'], ['center', '列居中'], ['right', '列右对齐']]);
+    } else {
+      if (pointer && !pointer.target.closest('.cm-content')) return;
+      if (mode === 'edit') liveEditor.syncSource(note.content || '', { start: el.editorText.selectionStart, end: el.editorText.selectionEnd });
+      const position = mode === 'edit' ? el.editorText.selectionStart
+        : pointer ? liveEditor.positionAtPointer(pointer) : liveEditor.selection().head;
+      if (position != null) from = liveEditor.tableInsertionPoint(position);
+      if (from == null) {
+        if (!pointer) toast('请将光标移到普通正文中再新建表格');
+        return;
+      }
+      groups.push([['insert-table', '新建表格…']]);
+    }
+
+    event.preventDefault();
+    closeTabMenu();
+    const menu = el.editorActionsMenu;
+    const context = { note, mode, revision: editRevision, from };
+    const fromButton = event.currentTarget === el.editorActionsBtn;
+    editorActionsInvoker = fromButton ? el.editorActionsBtn : document.activeElement;
+    menu.replaceChildren();
+    menu.setAttribute('aria-label', target ? '表格操作' : '编辑操作');
+    groups.forEach((items, index) => {
+      if (index) {
+        const separator = document.createElement('div');
+        separator.setAttribute('role', 'separator');
+        menu.append(separator);
+      }
+      for (const [action, label, disabled] of items) {
+        const item = document.createElement('button');
+        const alignment = ['left', 'center', 'right'].includes(action);
+        item.type = 'button';
+        item.tabIndex = -1;
+        item.textContent = label;
+        item.disabled = Boolean(disabled);
+        item.setAttribute('role', alignment ? 'menuitemradio' : 'menuitem');
+        if (alignment) item.setAttribute('aria-checked', String(target.alignment === action));
+        item.addEventListener('click', () => {
+          closeEditorActions(action === 'insert-table');
+          if (!isCurrentEditorContext(context)) { toast('编辑状态已变化，请重新打开菜单'); return; }
+          if (!canEditTable()) return;
+          if (target) {
+            liveEditor.tableCommand(action, target);
+          } else {
+            tableInsertion = context;
+            el.tableError.textContent = '';
+            el.insertTableDialog.showModal();
+            el.tableRows.focus();
+            el.tableRows.select();
+          }
+        });
+        menu.append(item);
+      }
+    });
+    menu.hidden = false;
+    el.editorActionsBtn.setAttribute('aria-expanded', String(fromButton));
+    const rect = el.editorActionsBtn.getBoundingClientRect();
+    positionMenu(menu, pointer?.clientX ?? rect.right - menu.offsetWidth,
+      pointer?.clientY ?? rect.top - menu.offsetHeight - 4);
+    menu.querySelector('button:enabled').focus({ preventScroll: true });
   }
 
   async function addImageFiles(files) {
@@ -1462,6 +1576,9 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
       if (!event.target.closest('.new-note-controls')) setNewNoteMenu(false);
       if (!event.target.closest('.tab-menu-popover, .tab-menu')) closeTabMenu();
     });
+    document.addEventListener('pointerdown', event => {
+      if (!event.target.closest('#editorActionsBtn, #editorActionsMenu')) closeEditorActions();
+    });
     el.addCollectionBtn.addEventListener('click', () => openCollectionDialog());
     el.cancelCollectionBtn.addEventListener('click', closeCollectionDialog);
     el.saveCollectionBtn.addEventListener('click', saveCollection);
@@ -1478,51 +1595,60 @@ const { normalizeNote, createEmptyNote, normalizeCollection, isCollectionNameAva
     el.collectionsBackBtn.addEventListener('click', () => { el.sidebar.dataset.pane = 'collections'; });
     el.mobileBackdrop.addEventListener('click', closeSidebar);
     el.liveModeBtn.addEventListener('click', () => setViewMode('live'));
-    el.insertTableBtn.addEventListener('mousedown', event => event.preventDefault());
-    el.insertTableBtn.addEventListener('click', () => {
-      const note = getActive();
-      if (!note || note.isFilePreview || note.format !== 'md' || viewMode === 'preview') return;
-      if (textComposing || liveEditor.isComposing()) { toast('请先完成输入法选字'); return; }
-      if (viewMode === 'edit') {
-        liveEditor.syncSource(note.content || '', { start: el.editorText.selectionStart, end: el.editorText.selectionEnd });
-        liveEditor.setSelection(el.editorText.selectionStart, el.editorText.selectionEnd);
+    el.liveEditorView.addEventListener('contextmenu', openEditorActions);
+    el.editorActionsBtn.addEventListener('click', event => {
+      if (!el.editorActionsMenu.hidden && editorActionsInvoker === el.editorActionsBtn) closeEditorActions(true);
+      else openEditorActions(event);
+    });
+    el.editorActionsMenu.addEventListener('keydown', event => {
+      const { key } = event;
+      if (key === 'Escape' || key === 'Tab') {
+        closeEditorActions(true);
+        if (key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+        return;
       }
-      const context = liveEditor.insertionContext();
-      if (context === 'selection' && !confirm('插入表格将替换选中的文字，继续吗？')) return;
-      if (context !== 'text' && context !== 'selection') { toast('请将光标移到普通正文中再插入表格'); return; }
-      const selection = viewMode === 'live' ? liveEditor.selection() : { from: el.editorText.selectionStart, to: el.editorText.selectionEnd };
-      tableInsertion = { note, mode: viewMode, revision: editRevision, from: selection.from, to: selection.to };
-      el.tableError.textContent = ''; el.insertTableDialog.showModal(); el.tableRows.focus(); el.tableRows.select();
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const items = [...el.editorActionsMenu.querySelectorAll('button:enabled')];
+      const current = items.indexOf(document.activeElement);
+      const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+        : (current + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
     });
     el.cancelTableBtn.addEventListener('click', () => el.insertTableDialog.close());
+    el.insertTableDialog.addEventListener('close', () => {
+      if (!el.insertTableDialog.open) tableInsertion = null;
+    });
     el.insertTableForm.addEventListener('submit', event => {
       event.preventDefault();
       const rows = Number(el.tableRows.value), columns = Number(el.tableColumns.value), insertion = tableInsertion;
       if (!Number.isInteger(rows) || !Number.isInteger(columns) || rows < 2 || rows > 100 || columns < 1 || columns > 100 || rows * columns > 1000) {
         el.tableError.textContent = '请输入 2–100 行、1–100 列，总计不超过 1000 个单元格'; return;
       }
-      if (!insertion || getActive() !== insertion.note || viewMode !== insertion.mode || editRevision !== insertion.revision) {
-        el.insertTableDialog.close(); toast('编辑状态已变化，请重新插入表格'); return;
+      if (!insertion || !isCurrentEditorContext(insertion)) {
+        el.insertTableDialog.close(); toast('编辑状态已变化，请重新打开建表菜单'); return;
       }
+      if (!canEditTable()) return;
       const header = `| ${Array.from({ length: columns }, (_, i) => `表头 ${i + 1}`).join(' | ')} |`;
       const divider = `| ${Array(columns).fill('---').join(' | ')} |`;
       const empty = `| ${Array(columns).fill('').join(' | ')} |`;
-      const before = displayText(insertion.note.content || '').slice(0, insertion.from);
-      const after = displayText(insertion.note.content || '').slice(insertion.to);
+      const source = displayText(insertion.note.content || '');
+      const before = source.slice(0, insertion.from);
+      const after = source.slice(insertion.from);
       const prefix = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
       const suffix = after && !after.startsWith('\n\n') ? (after.startsWith('\n') ? '\n' : '\n\n') : '';
       const text = prefix + [header, divider, ...Array(rows - 1).fill(empty)].join('\n') + suffix;
       el.insertTableDialog.close();
-      if (insertion.mode === 'edit') el.editorText.setSelectionRange(insertion.from, insertion.to);
+      if (insertion.mode === 'edit') el.editorText.setSelectionRange(insertion.from, insertion.from);
+      else liveEditor.setSelection(insertion.from, insertion.from);
       if (insertAtSelection(text)) {
-        if (insertion.mode === 'live') requestAnimationFrame(() => liveEditor.focusTableAt(insertion.from + prefix.length));
-        else el.editorText.setSelectionRange(insertion.from + prefix.length + 2, insertion.from + prefix.length + 6);
+        if (insertion.mode === 'live') {
+          const context = { ...insertion, revision: editRevision };
+          requestAnimationFrame(() => {
+            if (isCurrentEditorContext(context)) liveEditor.focusTableAt(insertion.from + prefix.length);
+          });
+        } else el.editorText.setSelectionRange(insertion.from + prefix.length + 2, insertion.from + prefix.length + 6);
       }
-    });
-    el.liveTableToolbar.addEventListener('mousedown', event => event.preventDefault());
-    el.liveTableToolbar.addEventListener('click', event => {
-      const action = event.target.closest('[data-table-action]')?.dataset.tableAction;
-      if (action) liveEditor.tableCommand(action);
     });
     el.editModeBtn.addEventListener('click', () => setViewMode('edit'));
     el.previewModeBtn.addEventListener('click', () => setViewMode('preview'));

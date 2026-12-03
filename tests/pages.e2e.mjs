@@ -29,7 +29,7 @@ test('GitHub Pages 子路径产物可安装并离线重载', async () => {
   }
 });
 
-for (const oldVersion of [13, 18, 19, 20, 21]) test(`v${oldVersion} Service Worker 更新后保留笔记并可离线重载`, async () => {
+for (const oldVersion of [13, 18, 19, 20, 21, 22]) test(`v${oldVersion} Service Worker 更新后保留笔记并可离线重载`, async () => {
   const fsPromises = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -56,14 +56,15 @@ for (const oldVersion of [13, 18, 19, 20, 21]) test(`v${oldVersion} Service Work
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await page.waitForFunction(async version => {
       const names = await caches.keys();
-      return names.includes('portable-notes-v22') && !names.includes(`portable-notes-v${version}`);
+      return names.includes('portable-notes-v23') && !names.includes(`portable-notes-v${version}`);
     }, oldVersion);
     await page.reload({ waitUntil: 'networkidle' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');
     await context.setOffline(true);
     await page.reload({ waitUntil: 'domcontentloaded' });
     assert.equal(await page.locator('#editorText').inputValue(), 'PWA migration stays safe');
-    await page.locator('#insertTableBtn').click();
+    await page.getByRole('button', { name: '编辑操作' }).click();
+    await page.getByRole('menuitem', { name: '新建表格…' }).click();
     await page.locator('#insertTableForm button[type=submit]').click();
     assert.match(await page.locator('#editorText').inputValue(), /表头 1/);
   } finally {

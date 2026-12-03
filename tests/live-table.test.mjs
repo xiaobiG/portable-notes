@@ -33,6 +33,42 @@ test('插入行时保留相邻单元格原有的 Markdown 拼写', () => {
   assert.equal(apply(source, change), '| A | B |\n| --- | --- |\n| x | y |\n|  |  |\n| z | __加粗__ |');
 });
 
+test('无外竖线的表格增删首列仍保留空列、对齐和单列表格边界', () => {
+  const source = 'A | B\n:--- | ---:\nx | y';
+  const { info, cells } = sample(source);
+  const expanded = matrix(tableNode(cells.map(row => ['', ...row])));
+  assert.equal(apply(source, patchExpandedTable(info, cells, expanded, 0)),
+    '|  | A | B\n--- | :--- | ---:\n|  | x | y');
+  const reduced = matrix(tableNode(cells.map(row => row.slice(1))));
+  assert.equal(apply(source, patchExpandedTable(info, cells, reduced, 0)), '| B |\n| ---: |\n| y |');
+});
+
+test('删除视觉内容相同的行时只删除指定行的 Markdown 写法', () => {
+  const source = '| A | B |\n| --- | --- |\n| **同** | a\\|b |\n| __同__ | a\\|b |\n| 尾 | 留 |';
+  const { info, cells } = sample(source);
+  const shortened = cells.toSpliced(2, 1);
+  assert.ok(cells[1].every((cell, column) => cell.eq(cells[2][column])));
+  assert.equal(apply(source, patchExpandedTable(info, cells, shortened, 2)),
+    source.replace('| __同__ | a\\|b |\n', ''));
+});
+
+test('删除列时拒绝无法与指定索引对应的结构变动', () => {
+  const source = '| A | B | C |\n| :--- | ---: | :---: |\n| x | y | z |';
+  const { info, cells } = sample(source);
+  const shortened = cells.map(row => row.toSpliced(1, 1));
+  assert.equal(patchExpandedTable(info, cells, shortened, 0), null);
+  assert.equal(patchExpandedTable(info, cells, shortened, 3), null);
+  assert.equal(apply(source, patchExpandedTable(info, cells, shortened, 1)), '| A | C |\n| :--- | :---: |\n| x | z |');
+});
+
+test('在缺列行前插入空列时保留原有转义和隐式空单元格', () => {
+  const source = '| A | B | C |\n| ---: | :---: | --- |\n| x\\|y |\n| 1 | 2 | 3 |';
+  const { info, cells } = sample(source);
+  const expanded = matrix(tableNode(cells.map(row => row.toSpliced(0, 0, ''))));
+  assert.equal(apply(source, patchExpandedTable(info, cells, expanded, 0)),
+    '|  | A | B | C |\n| --- | ---: | :---: | --- |\n|  | x\\|y |\n|  | 1 | 2 | 3 |');
+});
+
 test('单元格解析显示实体和换行，支持相对链接', () => {
   const { cells } = sample('| A | B |\n| --- | --- |\n| 一 | a&amp;b<br>[说明](doc.md) |');
   const cell = cells[1][1];

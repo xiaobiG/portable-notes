@@ -71,14 +71,28 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.evaluate(() => document.fonts.check('normal 1em KaTeX_Main')), true);
     assert.equal(await page.evaluate(() => [...document.fonts].some(font => font.family === 'KaTeX_Main' && font.status === 'loaded')), true);
+
+    await page.locator('#liveModeBtn').click();
+    await page.locator('#liveEditor .cm-line', { hasText: 'Offline' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建表格…' }).click();
+    await page.getByRole('dialog', { name: '新建表格' }).getByRole('button', { name: '插入' }).click();
+    const table = page.locator('#liveEditor table');
+    await table.locator('td').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '上方插入行' }).click();
+    assert.equal(await table.locator('tr').count(), 4);
+    await page.waitForFunction(() => document.querySelector('#saveState')?.textContent === 'SAVED');
+
     await page.reload({ waitUntil: 'load' });
     await page.locator('.note-item', { hasText: 'Offline transfer' }).click();
+    await table.locator('th', { hasText: '表头 1' }).waitFor({ timeout: 5000 });
+    assert.equal(await table.locator('tr').count(), 4);
     assert.match(await page.locator('#editorText').inputValue(), /data:image\/png;base64,/);
     const exported = page.waitForEvent('download');
     await page.locator('#exportBtn').click();
     const exportedBackup = await fs.readFile(await (await exported).path());
     const result = JSON.parse(exportedBackup.toString('utf8'));
     const migrated = result.notes.find(note => note.title === 'Offline transfer');
+    assert.match(migrated.content, /^# Offline\n\n\| 表头 1 \| 表头 2 \| 表头 3 \|/);
     assert.match(migrated.content, /data:image\/png;base64,/);
     assert.equal(result.collections.find(collection => collection.id === migrated.collectionId).name, 'Migration');
     assert.deepEqual(pageErrors, []);
@@ -102,7 +116,7 @@ test('单文件在空目录离线运行，备份可在 Pages 与文件之间迁�
     const restoredToggle = restoredGroup.locator('.collection-toggle');
     await restoredToggle.click();
     await restored.locator('#noteList .note-item', { hasText: 'Offline transfer' }).click();
-    assert.match(await restored.locator('#editorText').inputValue(), /data:image\/png;base64,/);
+    assert.equal(await restored.locator('#editorText').inputValue(), migrated.content);
     assert.equal(await restored.locator('#imageStatus').textContent(), '1 IMAGE');
     await destination.close();
   } finally {

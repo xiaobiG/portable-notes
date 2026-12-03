@@ -57,6 +57,7 @@ test('新建按钮默认创建 Markdown 且菜单可以创建 TXT', async () => 
     await page.waitForFunction(() => document.querySelector('#formatBadge')?.textContent === 'TXT');
     assert.equal(await page.locator('#formatBadge').textContent(), 'TXT');
     assert.equal(await page.locator('#previewModeBtn').isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: '编辑操作' }).count(), 0);
     assert.match(await page.locator('#editorText').getAttribute('placeholder'), /plain text/i);
   });
 });
